@@ -1,0 +1,96 @@
+import { design } from './builder';
+import { STANDARD_TIMELINE, type Scenario } from './schema';
+
+export const globalApp: Scenario = {
+  id: 'global-active-active',
+  tier: 4,
+  title: 'Global Active-Active',
+  tagline: 'Users on two continents, and a cloud region that goes dark.',
+  brief: 'Our app has as many users in Europe as in the US. Make it fast for both, and keep it running if a whole region fails.',
+  concepts: ['multi-region', 'dns-routing', 'rto-rpo', 'active-active'],
+  clarify: {
+    maxAsks: 6,
+    questions: [
+      { id: 'users', q: 'Where are the users?', quality: 'critical', answer: 'About half in North America and half in Europe.' },
+      { id: 'latency', q: 'What latency do users need?', quality: 'critical', answer: 'P99 under 120 ms for everyone. A US–EU round trip alone is ~80 ms.' },
+      { id: 'rto', q: 'How quickly must we recover from a region outage?', quality: 'critical', answer: 'Within 90 seconds (RTO), without anyone flipping switches by hand.' },
+      { id: 'rpo', q: 'How much data can we lose if a region disappears?', quality: 'critical', answer: 'At most a few seconds of writes (RPO ≤ 5 s). Restoring last night\'s backup is not acceptable.' },
+      { id: 'writes', q: 'What is the read/write mix?', quality: 'useful', answer: '~95% reads (profiles, settings), ~5% writes. Conflicting concurrent writes to one record are rare.' },
+      { id: 'volume', q: 'How much traffic?', quality: 'useful', answer: '~20,000 requests/s at peak, half from each continent.' },
+      { id: 'budget', q: 'Budget?', quality: 'useful', answer: '$14,000/month.' },
+      { id: 'flags', q: 'Do we need country flags in the UI?', quality: 'irrelevant', answer: 'Not architecture.' },
+    ],
+  },
+  estimation: [
+    { id: 'rtt', label: 'Extra latency for EU users served from the US', unit: 'ms', truth: 80, steps: ['Speed of light in fiber ≈ 200,000 km/s', 'New York ↔ London ≈ 5,600 km each way', '≈ 56 ms round trip in theory, ~80 ms in practice'] },
+    { id: 'perRegion', label: 'Peak req/s one region must handle alone', unit: 'req/s', truth: 20_000, steps: ['Normally each region serves ~10,000 req/s', 'If one region fails, the other takes all 20,000: size each for the full load (N+1 regions)'] },
+    { id: 'rpo', label: 'Writes at risk with ~1 s replication lag', unit: 'writes', truth: 1000, steps: ['20,000 req/s × 5% writes = 1,000 writes/s', '× 1 s of async replication lag ≈ 1,000 writes could be lost in a region failure'] },
+  ],
+  types: [
+    { id: 'read', label: 'GET /me/*', share: 0.95, cls: 'read', reqKB: 0.3, respKB: 2, cacheable: true },
+    { id: 'write', label: 'PUT /me/*', share: 0.05, cls: 'write', reqKB: 1, respKB: 0.3, cacheable: true },
+  ],
+  peakRps: 20_000,
+  avgRps: 8_000,
+  context: { clientRttMs: 30, workingSetGB: 16, storageGB: 500, concurrentConnections: 0, userRegions: { 'us-east': 0.5, 'eu-west': 0.5 } },
+  timeline: STANDARD_TIMELINE,
+  requirements: { availability: 0.85, p99Ms: 120, budget: 14000, maxRtoSec: 90, maxRpoSec: 5 },
+  starter: design([[['client', 'client', {}, 'Users (US + EU)']]], [], {}, ['client']),
+  incident: {
+    atSec: 70,
+    durationSec: 100,
+    failure: 'region_outage',
+    target: 'region:us-east',
+    title: 'us-east is down',
+    changes: [{ atSec: 69, text: 'Cloud provider status: "Increased error rates and connectivity issues in us-east"' }],
+    rootCause: 'The whole us-east region became unreachable. Everything placed there (load balancers, app servers, caches, databases) went down at once.',
+    diagnosis: [
+      { id: 'region', text: 'A regional outage: everything in us-east is unreachable', correct: true, feedback: 'Yes. Every us-east component failed at the same moment while eu-west stayed healthy. Recovery depends on routing users to the other region and on where the data lives.' },
+      { id: 'db', text: 'The database crashed', correct: false, feedback: 'It is not only the database: load balancers and app servers in us-east are gone too.' },
+      { id: 'deploy', text: 'A bad deploy', correct: false, feedback: 'Nothing was deployed; the failures line up exactly with one region.' },
+      { id: 'dns', text: 'DNS is down', correct: false, feedback: 'DNS answers fine. The question is which region it sends users to.' },
+    ],
+  },
+  teaching: {
+    whatHappened: 'With everything in one region, European users paid a transatlantic round trip on every request, and the region outage took the whole product down until the region came back, with the database only restorable from backup.',
+    why: 'Latency is bounded by physics: serving users from their own continent is the only way below ~80 ms of network time. Surviving a region loss needs a second region that is already running, routing that moves users there automatically, and data that is already replicated.',
+    signals: ['EU p99 ≈ US p99 + 80 ms', 'During the outage: every component in one region down simultaneously', 'RTO = health-check detection + DNS TTL; RPO = replication lag of the data store'],
+    fixes: [
+      { fix: 'Latency-based DNS routing with health checks and a short TTL', tradeoff: 'Failover still takes detection + TTL; some clients cache longer.' },
+      { fix: 'Two full regional stacks, each sized for all traffic (N+1)', tradeoff: 'Roughly doubles compute cost; idle headroom most of the time.' },
+      { fix: 'Multi-region data: DynamoDB global tables / Spanner / CockroachDB, or an async cross-region replica', tradeoff: 'Async replication loses the last seconds of writes and allows conflicting writes (last writer wins); sync replication adds cross-region latency to every write.' },
+    ],
+    seniorView: 'Decide RTO and RPO first; they choose the architecture. Active-passive with async replicas is cheaper and simpler; active-active needs conflict handling. Practice the failover regularly: an untested DR plan is a hope, not a plan.',
+  },
+  hints: [
+    'Half of the users are 80 ms away from any single region.',
+    'If us-east disappears, who sends users to eu-west, and how fast?',
+    'Where does the data live, and how much of it would you lose with that region?',
+  ],
+  naiveSolution: design(
+    [[['client', 'client', {}, 'Users (US + EU)']], [['lb', 'loadBalancer']], [['app', 'appServer', { instances: 10 }]], [['cache', 'redis', { memoryGB: 16, replicas: 1 }], ['db', 'postgres', { size: 'large', standby: true, readReplicas: 1 }]]],
+    [['client', 'lb'], ['lb', 'app'], ['app', 'cache', { timeoutMs: 100 }], ['app', 'db', { timeoutMs: 1000 }]],
+    { metrics: true, alerting: true },
+  ),
+  referenceSolution: design(
+    [
+      [['client', 'client', {}, 'Users (US + EU)']],
+      [['dns', 'dns', { routing: 'latency', ttlSec: 30, healthChecks: true }]],
+      [['lbUS', 'loadBalancer', {}, 'LB', 'us-east'], ['lbEU', 'loadBalancer', {}, 'LB', 'eu-west']],
+      [['appUS', 'appServer', { instances: 8 }, 'App', 'us-east'], ['appEU', 'appServer', { instances: 8 }, 'App', 'eu-west']],
+      [['cacheUS', 'redis', { memoryGB: 16 }, 'Redis', 'us-east'], ['ddb', 'dynamodb', { mode: 'on_demand', globalTable: true }, 'DynamoDB global table', 'us-east'], ['cacheEU', 'redis', { memoryGB: 16 }, 'Redis', 'eu-west']],
+    ],
+    [
+      ['client', 'dns'],
+      ['dns', 'lbUS'],
+      ['dns', 'lbEU'],
+      ['lbUS', 'appUS'],
+      ['lbEU', 'appEU'],
+      ['appUS', 'cacheUS', { timeoutMs: 100 }],
+      ['appEU', 'cacheEU', { timeoutMs: 100 }],
+      ['appUS', 'ddb', { timeoutMs: 500 }],
+      ['appEU', 'ddb', { timeoutMs: 500 }],
+    ],
+    { metrics: true, alerting: true },
+  ),
+};

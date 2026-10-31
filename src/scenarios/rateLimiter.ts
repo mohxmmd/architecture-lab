@@ -1,0 +1,91 @@
+import { design } from './builder';
+import { STANDARD_TIMELINE, type Scenario } from './schema';
+
+export const rateLimiter: Scenario = {
+  id: 'rate-limiter',
+  tier: 2,
+  title: 'Public API + Rate Limiter',
+  tagline: 'Protect a public API from abusive clients without hurting real users.',
+  brief: 'Our public REST API keeps falling over. Design the API platform, including rate limiting.',
+  concepts: ['rate-limiting', 'api-gateway', 'distributed-counters', 'abuse-protection', 'load-shedding'],
+  clarify: {
+    maxAsks: 6,
+    questions: [
+      { id: 'traffic', q: 'How much legitimate traffic do we serve?', quality: 'critical', answer: '~15K requests/s at peak from ~2M API keys.' },
+      { id: 'abuse', q: 'What does the abusive traffic look like?', quality: 'critical', answer: 'Bot networks doing credential stuffing / scraping: bursts of 30–60× normal volume from a few thousand keys and IPs.' },
+      { id: 'limits', q: 'What limits should each client get?', quality: 'critical', answer: '100 req/s per API key with bursts to 200 (token bucket).' },
+      { id: 'accuracy', q: 'How precise must the limit be across servers?', quality: 'critical', answer: 'Roughly global: a client must not get N× its limit just because we run N gateway nodes.' },
+      { id: 'sla', q: 'What availability and latency do legitimate users need?', quality: 'useful', answer: '99.5% for legit traffic, P99 < 300ms. Blocked bots do not count.' },
+      { id: 'budget', q: 'Budget?', quality: 'useful', answer: '$5,000/month.' },
+      { id: 'response', q: 'What should a limited client receive?', quality: 'useful', answer: 'HTTP 429 with a Retry-After header.' },
+      { id: 'framework', q: 'Should we use Express or FastAPI?', quality: 'irrelevant', answer: 'Implementation detail.' },
+      { id: 'docs', q: 'Should API docs be in OpenAPI 3.1?', quality: 'irrelevant', answer: 'Nice, but irrelevant to scaling.' },
+    ],
+  },
+  estimation: [
+    { id: 'peak', label: 'Peak legitimate req/s', unit: 'req/s', truth: 15_000, steps: ['Given: ~15K req/s at peak'] },
+    { id: 'attack', label: 'Attack traffic during a burst', unit: 'req/s', truth: 45_000, steps: ['Baseline bots ≈ 5% of legit = 750 req/s', '× 60 during a burst ≈ 45,000 req/s'] },
+    {
+      id: 'counterOps',
+      label: 'Rate-limit counter ops/s (one INCR per request)',
+      unit: 'ops/s',
+      truth: 60_000,
+      steps: ['Every request (legit + attack) hits the limiter', '15K + 45K ≈ 60K counter ops/s: fine for one Redis shard (~100K ops/s)'],
+    },
+    { id: 'keys', label: 'Counter memory (2M keys × ~100B)', unit: 'GB', truth: 0.2, steps: ['2,000,000 × 100 bytes ≈ 200 MB'] },
+  ],
+  types: [
+    { id: 'get', label: 'GET /v1/resources', share: 0.85, cls: 'read', reqKB: 0.5, respKB: 1, cacheable: true },
+    { id: 'post', label: 'POST /v1/resources', share: 0.15, cls: 'write', reqKB: 1, respKB: 0.5 },
+    { id: 'bot', label: 'Bot traffic (credential stuffing)', share: 0.05, cls: 'read', reqKB: 0.5, respKB: 1, cacheable: false, malicious: true },
+  ],
+  peakRps: 15_000,
+  avgRps: 6_000,
+  context: { clientRttMs: 50, workingSetGB: 8, storageGB: 500, concurrentConnections: 0 },
+  timeline: STANDARD_TIMELINE,
+  requirements: { availability: 0.995, p99Ms: 300, budget: 5000 },
+  starter: design([[['client', 'client']]], [], {}, ['client']),
+  incident: {
+    atSec: 70,
+    durationSec: 50,
+    failure: 'malicious_burst',
+    target: 'role:client',
+    params: { factor: 60 },
+    title: 'Login endpoint under a credential-stuffing wave',
+    changes: [{ atSec: 30, text: 'Security: leaked password list published on a forum' }],
+    rootCause: 'A bot network multiplied request volume ~4×. With no (or only per-node) rate limiting, abusive requests consumed app and database capacity meant for real users.',
+    diagnosis: [
+      { id: 'abuse', text: 'Abusive clients are flooding the API; nothing rejects them before they reach the app and DB', correct: true, feedback: 'Right: shed abusive load at the edge, before it costs you capacity.' },
+      { id: 'db', text: 'The database is undersized for normal traffic', correct: false, feedback: 'It handled normal peak fine. What changed is who is sending traffic.' },
+      { id: 'deploy', text: 'A bad deployment increased CPU usage', correct: false, feedback: 'No deploy happened, and the extra traffic comes from a small set of clients.' },
+      { id: 'cache', text: 'The cache was flushed', correct: false, feedback: 'The hit ratio is normal for legit requests; bot requests are simply uncacheable.' },
+    ],
+  },
+  teaching: {
+    whatHappened: 'Bots multiplied traffic. Without admission control every request did full work (auth, app CPU, DB), so legitimate users were starved.',
+    why: 'Capacity is shared. Unless you reject abusive traffic cheaply at the edge, it costs the same as real traffic.',
+    signals: ['RPS jumps without a matching rise in signups or business events', 'Traffic concentrated on a few API keys / IPs', 'Auth failure rate spikes'],
+    fixes: [
+      { fix: 'Gateway rate limiting with shared counters in Redis (token bucket per key)', tradeoff: 'One Redis op per request, and a dependency on Redis (fail open or closed?).' },
+      { fix: 'Local per-node limits', tradeoff: 'No network hop, but each node grants the full limit: N nodes → N× the allowed rate.' },
+      { fix: 'WAF / bot detection, CAPTCHA on login', tradeoff: 'False positives, latency, cost.' },
+      { fix: 'Autoscale to absorb it', tradeoff: 'You pay to serve attackers, and scaling lags the attack.' },
+    ],
+    seniorView: 'Decide whether the limiter fails open or closed when Redis is down. Use sliding-window or token-bucket algorithms and return 429 with Retry-After so well-behaved clients back off.',
+  },
+  hints: ['Rejecting a request at the gateway costs ~1% of serving it.', 'Per-node counters are not a global limit.', 'Where should shared counters live?'],
+  naiveSolution: design(
+    [[['client', 'client']], [['lb', 'loadBalancer']], [['app', 'appServer', { instances: 10 }]], [['cache', 'redis'], ['db', 'postgres', { size: 'large' }]]],
+    [['client', 'lb'], ['lb', 'app'], ['app', 'cache'], ['app', 'db']],
+  ),
+  referenceSolution: design(
+    [
+      [['client', 'client']],
+      [['gw', 'apiGateway', { nodes: 4, rateLimiting: 'distributed' }]],
+      [['app', 'appServer', { instances: 9 }]],
+      [['cache', 'redis', { memoryGB: 8, replicas: 1 }], ['db', 'postgres', { size: 'large' }]],
+    ],
+    [['client', 'gw'], ['gw', 'app'], ['gw', 'cache', { timeoutMs: 50 }], ['app', 'cache', { timeoutMs: 100 }], ['app', 'db', { timeoutMs: 1000 }]],
+    { metrics: true, alerting: true },
+  ),
+};

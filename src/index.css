@@ -1,0 +1,48 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-ink-950: #070a10;
+  --color-ink-900: #0b1018;
+  --color-ink-850: #0f1520;
+  --color-ink-800: #141b28;
+  --color-ink-700: #1c2536;
+  --color-ink-600: #283247;
+  --color-ink-500: #3a4660;
+  --color-ink-400: #66728c;
+  --color-ink-300: #98a2b8;
+  --color-ink-200: #c7cedc;
+  --color-ink-100: #e6eaf2;
+  --color-accent: #38bdf8;
+  --color-ok: #34d399;
+  --color-warn: #fbbf24;
+  --color-sat: #fb923c;
+  --color-bad: #f87171;
+}
+
+html, body, #root { height: 100%; }
+body {
+  margin: 0;
+  background: var(--color-ink-950);
+  color: var(--color-ink-100);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+* { scrollbar-width: thin; scrollbar-color: var(--color-ink-600) transparent; }
+
+/* React Flow dark theming */
+.react-flow { --xy-background-color: transparent; }
+.react-flow__attribution { display: none; }
+.react-flow__handle { width: 9px; height: 9px; background: var(--color-ink-500); border: 2px solid var(--color-ink-900); }
+.react-flow__handle:hover { background: var(--color-accent); }
+.react-flow__controls { box-shadow: none; border: 1px solid var(--color-ink-600); border-radius: 8px; overflow: hidden; }
+.react-flow__controls-button { background: var(--color-ink-800); border-bottom: 1px solid var(--color-ink-600); fill: var(--color-ink-200); }
+.react-flow__controls-button:hover { background: var(--color-ink-700); }
+.react-flow__minimap { background: var(--color-ink-900); border: 1px solid var(--color-ink-600); border-radius: 8px; }
+.react-flow__edge-path { stroke-linecap: round; }
+
+@keyframes pulse-ring { 0% { box-shadow: 0 0 0 0 rgb(248 113 113 / 0.55); } 100% { box-shadow: 0 0 0 10px rgb(248 113 113 / 0); } }
+.pulse-bad { animation: pulse-ring 1.4s ease-out infinite; }
+@media (prefers-reduced-motion: reduce) { .pulse-bad { animation: none; } }

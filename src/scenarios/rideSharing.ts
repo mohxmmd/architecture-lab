@@ -1,0 +1,95 @@
+import { design } from './builder';
+import { STANDARD_TIMELINE, type Scenario } from './schema';
+
+export const rideSharing: Scenario = {
+  id: 'ride-sharing',
+  tier: 3,
+  title: 'Ride Sharing',
+  tagline: 'A write firehose of driver locations and hot partitions around a stadium.',
+  brief: 'Design the driver location and matching backend for a ride-hailing app.',
+  concepts: ['write-heavy', 'geospatial', 'partitioning', 'hot-partition', 'stream-processing', 'batching'],
+  clarify: {
+    maxAsks: 6,
+    questions: [
+      { id: 'drivers', q: 'How many active drivers, and how often do they send location?', quality: 'critical', answer: '~1M active drivers sending GPS every 4 seconds.' },
+      { id: 'matching', q: 'How many ride requests (matches) per second?', quality: 'critical', answer: '~10K match queries/s at peak (nearest available drivers).' },
+      { id: 'skew', q: 'Is load evenly spread geographically?', quality: 'critical', answer: 'No. Big cities dominate, and events (concerts, stadiums) concentrate drivers in a few blocks.' },
+      { id: 'history', q: 'Do we keep location history?', quality: 'critical', answer: 'Yes, for trips, disputes and ETA models, but it can be written asynchronously.' },
+      { id: 'latency', q: 'Latency target for matching?', quality: 'useful', answer: 'P99 under 200ms.' },
+      { id: 'freshness', q: 'How fresh must locations be?', quality: 'useful', answer: 'A few seconds. Older positions are useless, so data can be ephemeral (TTL).' },
+      { id: 'budget', q: 'Budget?', quality: 'useful', answer: '$15,000/month.' },
+      { id: 'map', q: 'Which map tile provider?', quality: 'irrelevant', answer: 'Client-side concern.' },
+      { id: 'pricing', q: 'How is surge price displayed?', quality: 'irrelevant', answer: 'Product detail.' },
+    ],
+  },
+  estimation: [
+    { id: 'writes', label: 'Location updates per second', unit: 'writes/s', truth: 250_000, steps: ['1,000,000 drivers ÷ 4 s = 250,000 updates/s'] },
+    { id: 'pg', label: 'Postgres primaries (3K writes/s each) to absorb that', unit: 'primaries', truth: 83, steps: ['250,000 ÷ 3,000 ≈ 83 primaries: a sign you need a different store'] },
+    { id: 'redis', label: 'Redis shards (~100K ops/s each, 60% target)', unit: 'shards', truth: 4, steps: ['250,000 ÷ 60,000 ≈ 4 shards (if the load is evenly partitioned!)'] },
+    { id: 'historyDay', label: 'Location history per day (100 B each)', unit: 'GB', truth: 2160, steps: ['250,000/s × 86,400 × 100 B ≈ 2.2 TB/day: object storage, batched'] },
+  ],
+  types: [
+    { id: 'location', label: 'PUT driver location', share: 0.95, cls: 'realtime', reqKB: 0.2, respKB: 0.05, hotKeyShare: 0.15, fineHotKeyShare: 0.01, processingCost: 0.2 },
+    { id: 'match', label: 'GET nearby drivers', share: 0.04, cls: 'read', reqKB: 0.3, respKB: 1, cacheable: true, hotKeyShare: 0.15, fineHotKeyShare: 0.01, dbOps: 2 },
+    { id: 'trip', label: 'POST trip', share: 0.01, cls: 'write', reqKB: 1, respKB: 0.5 },
+  ],
+  peakRps: 250_000,
+  avgRps: 110_000,
+  context: { clientRttMs: 50, workingSetGB: 20, storageGB: 60_000, concurrentConnections: 0 },
+  timeline: STANDARD_TIMELINE,
+  requirements: { availability: 0.999, p99Ms: 200, budget: 15000, maxAsyncDelaySec: 120 },
+  starter: design([[['client', 'client', {}, 'Driver & rider apps']]], [], {}, ['client']),
+  incident: {
+    atSec: 70,
+    durationSec: 50,
+    failure: 'hot_key',
+    target: 'role:cache|role:db',
+    params: { share: 0.4 },
+    title: 'Matching errors around the stadium',
+    changes: [{ atSec: 60, text: 'Events: stadium concert ends (60,000 attendees)' }],
+    rootCause:
+      'Data was partitioned by city. When the concert ended, ~55% of all updates and queries targeted one city key, so one shard melted while the others sat idle. Adding shards does not help a single hot key.',
+    diagnosis: [
+      { id: 'hot', text: 'A hot partition: a coarse partition key (city) concentrates the event\'s load on one shard', correct: true, feedback: 'Yes. Partition by a fine-grained key (geohash cell) so a hotspot spreads across shards.' },
+      { id: 'capacity', text: 'Total cluster capacity is too small', correct: false, feedback: 'Most shards are nearly idle; the problem is distribution, not total capacity.' },
+      { id: 'network', text: 'Network latency to the region increased', correct: false, feedback: 'Only one shard is slow.' },
+      { id: 'clients', text: 'Driver apps send updates too often', correct: false, feedback: 'The update rate per driver is unchanged; drivers are concentrated.' },
+    ],
+  },
+  teaching: {
+    whatHappened: 'An event concentrated drivers and riders in one area. With city-level partition keys, one shard took more than half of all traffic.',
+    why: 'A partitioned system is only as strong as its hottest partition. Low-cardinality keys (city, tenant) create hotspots under skew.',
+    signals: ['One shard at 100% while others idle', '"shard skew" logs', 'Errors only for requests in one area'],
+    fixes: [
+      { fix: 'Fine-grained partition key (geohash cell / S2 cell)', tradeoff: 'Nearby searches may touch several cells (scatter-gather).' },
+      { fix: 'Keep locations in Redis with TTL, not Postgres', tradeoff: 'Ephemeral data; history must go elsewhere.' },
+      { fix: 'Stream history through Kafka, batch into object storage', tradeoff: 'History is seconds behind.' },
+    ],
+    seniorView: 'Pick partition keys by thinking about the worst moment (concerts, New Year\'s Eve), not the average day. Plan for re-partitioning hotspots.',
+  },
+  hints: ['250K writes/s will not fit in a relational primary.', 'Location data is ephemeral: does it need durability per update?', 'Check the partition key setting on Redis and Kafka.'],
+  naiveSolution: design(
+    [[['client', 'client', {}, 'Driver & rider apps']], [['lb', 'loadBalancer', { nodes: 2 }]], [['app', 'appServer', { instances: 45 }]], [['db', 'postgres', { size: 'xlarge', shards: 4 }]]],
+    [['client', 'lb'], ['lb', 'app'], ['app', 'db']],
+  ),
+  referenceSolution: design(
+    [
+      [['client', 'client', {}, 'Driver & rider apps']],
+      [['lb', 'loadBalancer', { nodes: 2 }]],
+      [['app', 'appServer', { instances: 48, dbPoolSize: 4 }]],
+      [['cache', 'redis', { shards: 5, replicas: 1, memoryGB: 8, partitionKey: 'fine' }], ['kafka', 'kafka', { brokers: 3, partitions: 48, partitionKey: 'fine' }]],
+      [['workers', 'worker', { instances: 10, concurrency: 400 }], ['db', 'postgres', { partitionKey: 'fine' }]],
+      [['storage', 'objectStorage']],
+    ],
+    [
+      ['client', 'lb'],
+      ['lb', 'app'],
+      ['app', 'cache', { timeoutMs: 100 }],
+      ['app', 'kafka', { timeoutMs: 500 }],
+      ['app', 'db', { timeoutMs: 1000 }],
+      ['kafka', 'workers'],
+      ['workers', 'storage', { timeoutMs: 5000 }],
+    ],
+    { metrics: true, alerting: true },
+  ),
+};

@@ -1,0 +1,85 @@
+import { design } from './builder';
+import { STANDARD_TIMELINE, type Scenario } from './schema';
+
+export const multiTenant: Scenario = {
+  id: 'multi-tenant',
+  tier: 4,
+  title: 'Multi-Tenant SaaS',
+  tagline: 'Noisy neighbors, tenant quotas and connection-pool math.',
+  brief: 'Our B2B SaaS keeps having platform-wide slowdowns. Design the architecture for 5,000 tenants.',
+  concepts: ['multi-tenancy', 'tenant-isolation', 'quotas', 'connection-pooling', 'read-replicas', 'noisy-neighbor'],
+  clarify: {
+    maxAsks: 7,
+    questions: [
+      { id: 'tenants', q: 'How many tenants, and how is traffic distributed?', quality: 'critical', answer: '5,000 tenants. One enterprise tenant (BigCo) normally sends ~5% of traffic and runs heavy reports.' },
+      { id: 'traffic', q: 'Peak request rate?', quality: 'critical', answer: '~30K req/s at peak, ~90% reads.' },
+      { id: 'isolation', q: 'What isolation do tenants expect?', quality: 'critical', answer: 'One tenant must never degrade the others. Enterprise contracts include SLAs.' },
+      { id: 'db', q: 'What does the database tier look like today?', quality: 'critical', answer: 'One Postgres cluster, max_connections 500. App servers use pools of 100 connections each.' },
+      { id: 'sla', q: 'SLA targets?', quality: 'useful', answer: '99.9% availability for well-behaved tenants, P99 < 250ms.' },
+      { id: 'budget', q: 'Budget?', quality: 'useful', answer: '$9,000/month.' },
+      { id: 'quota', q: 'What should happen when a tenant exceeds its quota?', quality: 'useful', answer: 'Throttle that tenant (429) and leave everyone else unaffected.' },
+      { id: 'sso', q: 'Do we support SAML SSO?', quality: 'irrelevant', answer: 'Yes, but it is not the scaling problem.' },
+      { id: 'theme', q: 'Can tenants customize their theme colors?', quality: 'irrelevant', answer: 'Product detail.' },
+    ],
+  },
+  estimation: [
+    { id: 'conns', label: 'DB connections with 30 app servers × pool 100', unit: 'connections', truth: 3000, steps: ['30 × 100 = 3,000 connections', 'Postgres allows 500 → most requests fail with "too many clients"'] },
+    { id: 'pool', label: 'Max pool size per instance for 14 instances under 500 conns', unit: 'connections', truth: 35, steps: ['500 ÷ 14 ≈ 35, and leave headroom for admin/migrations: ~20–30', 'Or put PgBouncer in between'] },
+    { id: 'reads', label: 'DB reads/s at peak without a cache (2 queries per read)', unit: 'reads/s', truth: 51_000, steps: ['30,000 × 0.85 × 2 ≈ 51,000 reads/s'] },
+    { id: 'noisy', label: 'BigCo heavy reads/s if it goes ×20', unit: 'req/s', truth: 30_000, steps: ['30,000 × 5% × 20 = 30,000 req/s of uncacheable reports'] },
+  ],
+  types: [
+    { id: 'read', label: 'GET tenant data', share: 0.85, cls: 'read', reqKB: 0.4, respKB: 1, cacheable: true, dbOps: 2 },
+    { id: 'write', label: 'POST/PUT tenant data', share: 0.1, cls: 'write', reqKB: 1, respKB: 0.5, cacheable: true },
+    { id: 'bigco', label: 'BigCo report query', share: 0.05, cls: 'read', reqKB: 0.5, respKB: 4, dbOps: 2, tenant: 'BigCo' },
+  ],
+  peakRps: 30_000,
+  avgRps: 10_000,
+  context: { clientRttMs: 50, workingSetGB: 24, storageGB: 4000, concurrentConnections: 0 },
+  timeline: STANDARD_TIMELINE,
+  requirements: { availability: 0.999, p99Ms: 250, budget: 9000 },
+  starter: design([[['client', 'client', {}, 'Tenants']]], [], {}, ['client']),
+  incident: {
+    atSec: 70,
+    durationSec: 50,
+    failure: 'noisy_neighbor',
+    target: 'role:client',
+    params: { factor: 20 },
+    title: 'Every tenant reports slowness at 10:00',
+    changes: [{ atSec: 65, text: 'BigCo: quarter-end, scheduled bulk report export started' }],
+    rootCause: 'One tenant ran a bulk export at 20× its normal rate. Its heavy, uncacheable queries consumed the shared database, so every tenant slowed down.',
+    diagnosis: [
+      { id: 'noisy', text: 'A single tenant (BigCo) is consuming shared capacity: noisy neighbor', correct: true, feedback: 'Yes: per-tenant quotas, fair scheduling, and isolating big tenants.' },
+      { id: 'growth', text: 'Organic growth across all tenants', correct: false, feedback: 'Group traffic by tenant: one tenant explains the spike.' },
+      { id: 'cache', text: 'The cache was flushed', correct: false, feedback: 'The hit ratio is normal; the extra queries are uncacheable reports.' },
+      { id: 'replica', text: 'Replication lag', correct: false, feedback: 'Lag is minor; the load is the problem.' },
+    ],
+  },
+  teaching: {
+    whatHappened: 'One tenant\'s quarter-end export multiplied its load by 20×. Without per-tenant limits the shared database saturated for everyone.',
+    why: 'Shared infrastructure without quotas lets any tenant consume all of it. "Fair" requires explicit limits.',
+    signals: ['Traffic spike attributable to a single tenant id', 'DB saturation with normal total user activity', 'All tenants\' latency rising together'],
+    fixes: [
+      { fix: 'Per-tenant quotas / rate limits at the gateway', tradeoff: 'Tenants hit 429s; requires quota management and communication.' },
+      { fix: 'Isolate large tenants (dedicated shard / replica / queue for reports)', tradeoff: 'More infrastructure per tenant.' },
+      { fix: 'Connection pooler (PgBouncer) and right-sized pools', tradeoff: 'Transaction-pooling limits some session features.' },
+      { fix: 'Run heavy reports async from a replica or warehouse', tradeoff: 'Reports become eventually consistent.' },
+    ],
+    seniorView: 'Multi-tenancy is a resource-isolation problem. Measure everything per tenant, enforce quotas at every shared layer, and decide which tenants deserve dedicated cells.',
+  },
+  hints: ['Multiply app instances × pool size and compare with max_connections.', 'Which tenant caused the spike?', 'API Gateway has per-tenant quotas.'],
+  naiveSolution: design(
+    [[['client', 'client', {}, 'Tenants']], [['lb', 'loadBalancer']], [['app', 'appServer', { instances: 30, dbPoolSize: 100 }]], [['cache', 'redis', { memoryGB: 32 }], ['db', 'postgres', { size: 'large', readReplicas: 1 }]]],
+    [['client', 'lb'], ['lb', 'app'], ['app', 'cache'], ['app', 'db']],
+  ),
+  referenceSolution: design(
+    [
+      [['client', 'client', {}, 'Tenants']],
+      [['gw', 'apiGateway', { nodes: 4, tenantQuotas: true, rateLimiting: 'distributed' }]],
+      [['app', 'appServer', { instances: 13, dbPoolSize: 20 }]],
+      [['cache', 'redis', { memoryGB: 24, replicas: 1 }], ['db', 'postgres', { size: 'large', readReplicas: 2, pooler: true }]],
+    ],
+    [['client', 'gw'], ['gw', 'app'], ['gw', 'cache', { timeoutMs: 50 }], ['app', 'cache', { timeoutMs: 100 }], ['app', 'db', { timeoutMs: 1000 }]],
+    { metrics: true, alerting: true },
+  ),
+};

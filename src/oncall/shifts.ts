@@ -1,0 +1,395 @@
+import type { Config, Design, EdgeConfig } from '../engine/types';
+import { design } from '../scenarios/builder';
+import { getScenario } from '../scenarios';
+import type { Shift } from './shift';
+
+/** The URL shortener's reference architecture, the system most shifts inherit. */
+const base = (): Design => structuredClone(getScenario('url-shortener')!.referenceSolution);
+
+export const setNode = (d: Design, id: string, patch: Config): Design => ({ ...d, nodes: d.nodes.map((n) => (n.id === id ? { ...n, config: { ...n.config, ...patch } } : n)) });
+export const setEdge = (d: Design, id: string, patch: Partial<EdgeConfig>): Design => ({ ...d, edges: d.edges.map((e) => (e.id === id ? { ...e, config: { ...e.config, ...patch } } : e)) });
+const withLogs = (d: Design): Design => ({ ...d, platform: { ...d.platform, metrics: true, alerting: true, logs: true, tracing: true } });
+
+const SLO = { errorRate: 0.01, p99Ms: 200 };
+
+const ref = (id: string): Design => structuredClone(getScenario(id)!.referenceSolution);
+
+const storefront = (): Design =>
+  design(
+    [
+      [['client', 'client', {}, 'Shoppers']],
+      [['lb', 'loadBalancer']],
+      [['app', 'appServer', { instances: 12 }]],
+      [['cache', 'redis', { memoryGB: 32, replicas: 1 }], ['db', 'postgres', { size: 'large', readReplicas: 1 }], ['recs', 'externalService', { capacityRps: 20_000, latencyMs: 60, errorRate: 0 }, 'Recommendations API']],
+    ],
+    [['client', 'lb'], ['lb', 'app'], ['app', 'cache', { timeoutMs: 100 }], ['app', 'db', { timeoutMs: 1000 }], ['app', 'recs', { timeoutMs: 3000 }]],
+    { metrics: true, alerting: true, logs: true, tracing: true },
+  );
+
+const twoRegions = (): Design =>
+  design(
+    [
+      [['client', 'client', {}, 'Users worldwide']],
+      [['dns', 'dns', { routing: 'failover', ttlSec: 60, healthChecks: false }]],
+      [['lbA', 'loadBalancer', { nodes: 1 }, 'LB us-east'], ['lbB', 'loadBalancer', { nodes: 1 }, 'LB eu-west']],
+      [['appA', 'appServer', { instances: 6 }, 'App us-east'], ['appB', 'appServer', { instances: 6 }, 'App eu-west']],
+      [['ddb', 'dynamodb', { mode: 'on_demand' }, 'DynamoDB global table']],
+    ],
+    [['client', 'dns'], ['dns', 'lbA'], ['dns', 'lbB'], ['lbA', 'appA'], ['lbB', 'appB'], ['appA', 'ddb', { timeoutMs: 500 }], ['appB', 'ddb', { timeoutMs: 500 }]],
+    { metrics: true, alerting: true, logs: true },
+  );
+
+export const SHIFTS: Shift[] = [
+  {
+    id: 'friday-deploy',
+    title: 'The Friday deploy',
+    tagline: '5xx alarms fire minutes after a "harmless refactor" ships.',
+    concepts: ['rollback first', 'change correlation'],
+    scenarioId: 'url-shortener',
+    trafficScale: 0.6,
+    design: () => withLogs(base()),
+    page: { title: 'P1 · Elevated 5xx on redirect API', body: 'Error rate on GET /:code is above 1%. Customers report broken short links.' },
+    changes: [
+      { atSec: 0, text: 'Redis maxmemory-policy reviewed, no change (2 days ago)' },
+      { atSec: 28, text: 'Deployed app v2.4.0: "small refactor of request handler" (CI, auto-merge)' },
+    ],
+    events: [{ atSec: 30, failure: 'bad_deploy', target: 'app', params: { errorRate: 0.18 }, durationSec: 0 }],
+    slo: SLO,
+    holdSec: 30,
+    durationSec: 180,
+    diagnosis: [
+      { id: 'deploy', text: 'The v2.4.0 deploy introduced a bug in the request handler', correct: true, feedback: 'Yes. Errors started within seconds of the deploy, every app instance logs the same NullPointerException, and Redis and Postgres look normal.' },
+      { id: 'db', text: 'Postgres is overloaded', correct: false, feedback: 'Postgres utilization is unchanged and it logs no errors. The failures come from the app tier itself.' },
+      { id: 'traffic', text: 'A traffic spike is saturating the app servers', correct: false, feedback: 'Traffic is flat and app CPU is normal. Saturation would show queueing and latency, not instant exceptions.' },
+    ],
+    rootCause: 'v2.4.0 dereferences a field that is null for links created before 2021. About 18% of redirects hit such links and fail with a 500.',
+    lesson: {
+      mitigation: 'Roll back first, debug later. When errors start right after a deploy, the cheapest, fastest and safest mitigation is to undo the change, even before you understand the bug.',
+      followUps: ['Canary deploys with automatic rollback on error-rate regression', 'A test with legacy link fixtures', 'Deploy freeze or extra review for Friday afternoon changes'],
+    },
+    solution: [{ atSec: 45, action: 'rollback', nodeId: 'app' }],
+  },
+  {
+    id: 'slow-leak',
+    title: 'The slow leak',
+    tagline: 'Latency creeps up all morning. A restart fixes it… for a while.',
+    concepts: ['memory leaks', 'restart vs rollback'],
+    scenarioId: 'url-shortener',
+    trafficScale: 0.6,
+    design: () => withLogs(base()),
+    page: { title: 'P2 · p99 latency above 200 ms', body: 'Redirect p99 has been rising steadily for hours and just crossed the SLO.' },
+    changes: [
+      { atSec: 0, text: 'Deployed app v2.3.9 four hours ago: "add per-request analytics buffer"' },
+      { atSec: 0, text: 'No config changes in the last 24 hours' },
+    ],
+    events: [{ atSec: 5, failure: 'memory_leak', target: 'app', params: { rate: 1.2, offsetSec: 80, fromDeploy: 1 }, durationSec: 0 }],
+    slo: SLO,
+    holdSec: 30,
+    durationSec: 300,
+    diagnosis: [
+      { id: 'leak', text: 'A memory leak in the app (v2.3.9) is causing GC thrashing', correct: true, feedback: 'Yes. GC pauses and a nearly full old generation in the app logs, latency rising smoothly with time rather than with traffic, and the problem resets after a restart.' },
+      { id: 'db', text: 'Postgres queries are getting slower as tables grow', correct: false, feedback: 'Postgres latency is flat. The time is spent in the app tier, and it grows over minutes, not with data volume.' },
+      { id: 'cache', text: 'The Redis hit ratio is dropping', correct: false, feedback: 'The hit ratio is steady. A cache problem would push load onto Postgres, which stays calm.' },
+    ],
+    rootCause: 'v2.3.9 appends every request to an analytics buffer that is never flushed. The heap fills up and the JVM spends more and more time in garbage collection.',
+    lesson: {
+      mitigation: 'A restart buys time because it frees the heap, but the leak starts again. Rolling back v2.3.9 removes the cause. Restarting on a schedule is a real (if embarrassing) stopgap when no rollback is possible.',
+      followUps: ['Heap-usage alert with a trend (not only a threshold)', 'Soak test new builds for an hour before full rollout', 'Bound the analytics buffer and flush it'],
+    },
+    solution: [{ atSec: 30, action: 'rollback', nodeId: 'app' }],
+  },
+  {
+    id: 'cache-down',
+    title: 'Cache down, database melting',
+    tagline: 'Redis dies. Every request falls through to Postgres.',
+    concepts: ['cache as a dependency', 'cold cache', 'single point of failure'],
+    scenarioId: 'url-shortener',
+    trafficScale: 0.6,
+    design: () => withLogs(setNode(base(), 'cache', { replicas: 0 })),
+    page: { title: 'P0 · Redirect API failing', body: 'Error rate above 30%. Postgres CPU pegged. Redis health check failing.' },
+    changes: [{ atSec: 0, text: 'Redis replica removed last week to cut cost ("we never fail over anyway")' }],
+    events: [{ atSec: 30, failure: 'node_down', target: 'cache', durationSec: 0 }],
+    slo: SLO,
+    holdSec: 30,
+    durationSec: 240,
+    diagnosis: [
+      { id: 'cache', text: 'Redis is down, so all reads hit Postgres, which cannot handle the full read load', correct: true, feedback: 'Yes. Redis is unreachable, Postgres is at 100% with connection errors, and the app is only failing because its fallback path overloads the database.' },
+      { id: 'db', text: 'Postgres has a bad query plan', correct: false, feedback: 'Postgres is overloaded, but by volume: it is receiving every read that the cache used to absorb.' },
+      { id: 'app', text: 'The app servers need more instances', correct: false, feedback: 'More app instances would send even more traffic to the overloaded database.' },
+    ],
+    rootCause: 'The only Redis node crashed. Without a replica there was no failover, and Postgres was never sized to serve all reads.',
+    lesson: {
+      mitigation: 'Restarting Redis brings it back empty. A cold cache sends a miss storm to Postgres until it warms up, and request coalescing keeps that survivable. Adding a replica restores failover for next time.',
+      followUps: ['Restore the Redis replica (automatic failover)', 'Load-shed or serve degraded responses when the cache is down', 'Size or protect Postgres for cache-miss storms (coalescing, rate limits)'],
+    },
+    solution: [{ atSec: 45, action: 'restart', nodeId: 'cache' }],
+  },
+  {
+    id: 'retry-storm',
+    title: 'Retry storm',
+    tagline: 'A degraded database disk turns into a full outage. Your own retries are doing it.',
+    concepts: ['retry amplification', 'retry budgets', 'circuit breakers'],
+    scenarioId: 'url-shortener',
+    trafficScale: 0.6,
+    design: () => withLogs(setNode(setEdge(base(), 'app->db', { retries: 3, backoff: 'none', retryBudget: 0, circuitBreaker: false, timeoutMs: 150 }), 'cache', { memoryGB: 20 })),
+    page: { title: 'P0 · Redirect API down', body: 'Error rate above 50%. Postgres is overloaded. Nothing was deployed today.' },
+    changes: [
+      { atSec: 0, text: 'app → postgres client: retries=3, timeout=150ms, no backoff (set last quarter "to hide blips")' },
+      { atSec: 25, text: 'Cloud provider notice: degraded EBS volume performance in us-east-1a' },
+    ],
+    events: [{ atSec: 30, failure: 'slow', target: 'db', params: { factor: 40, capacity: 0.65 }, durationSec: 0 }],
+    // The disk stays degraded until it is replaced, so the incident SLO tolerates higher latency.
+    slo: { errorRate: 0.01, p99Ms: 500 },
+    holdSec: 30,
+    durationSec: 240,
+    diagnosis: [
+      { id: 'retries', text: 'Postgres slowed down, and immediate retries multiplied its load until it collapsed', correct: true, feedback: 'Yes. The disk made Postgres slower, requests began timing out at 150 ms, and each timeout became up to 3 more queries with no backoff. The app logs show thousands of retries per second.' },
+      { id: 'traffic', text: 'Traffic increased', correct: false, feedback: 'Client traffic is flat. The extra load on Postgres comes from the app\'s own retries.' },
+      { id: 'cache', text: 'The cache is too small', correct: false, feedback: 'The cache is small, and that makes Postgres matter, but the hit ratio did not change when the incident started.' },
+    ],
+    rootCause: 'A degraded disk cut Postgres capacity by a third and made queries far slower. With a 150 ms timeout and 3 immediate retries, every slow query turned into up to 4 queries, keeping Postgres permanently overloaded.',
+    lesson: {
+      mitigation: 'Cut the amplification: fewer retries, backoff with jitter, a retry budget or a circuit breaker, so the database gets room to recover. Failing over to a healthy disk removes the trigger, but on its own it is not enough: the retry storm keeps Postgres overloaded by itself. That is a metastable failure. The trigger is gone, the outage stays.',
+      followUps: ['Retry budgets (e.g. retries ≤ 10% of requests) on every client', 'Timeouts derived from the dependency\'s real p99', 'Alert on retry rate, not only on errors'],
+    },
+    solution: [{ atSec: 45, design: (d) => setEdge(d, 'app->db', { retries: 1, backoff: 'exponential_jitter', retryBudget: 0.1, circuitBreaker: true, timeoutMs: 1000 }), note: 'Retries 1 with jitter, budget 10%, breaker on, timeout 1s' }],
+  },
+  {
+    id: 'viral-spike',
+    title: 'Gone viral',
+    tagline: 'A celebrity shares a link. Traffic triples and stays there.',
+    concepts: ['capacity', 'autoscaling', 'load shedding'],
+    scenarioId: 'url-shortener',
+    trafficScale: 0.5,
+    design: () => withLogs(setNode(base(), 'app', { instances: 10 })),
+    page: { title: 'P1 · Redirect latency and errors climbing', body: 'Traffic is 3× normal and rising. App servers at 100% CPU.' },
+    changes: [{ atSec: 0, text: 'App fleet scaled down from 16 to 10 instances last month (cost review)' }],
+    events: [{ atSec: 30, failure: 'traffic_spike', target: 'client', params: { factor: 2.6 }, durationSec: 0 }],
+    slo: SLO,
+    holdSec: 30,
+    durationSec: 240,
+    diagnosis: [
+      { id: 'capacity', text: 'Real traffic outgrew app-server capacity', correct: true, feedback: 'Yes. Requests per second rose sharply, app CPU is saturated and queueing, and the downstream dependencies are healthy. This is demand, not a bug.' },
+      { id: 'ddos', text: 'It is a DDoS attack', correct: false, feedback: 'The traffic is spread across many real users following one link: legitimate requests that are cacheable and well-formed. Blocking it would block your customers.' },
+      { id: 'db', text: 'Postgres is the bottleneck', correct: false, feedback: 'Postgres is fine; the cache absorbs the extra reads of the viral link. The app tier is what saturates.' },
+    ],
+    rootCause: 'Viral traffic pushed requests to about 2.6× normal. Ten app instances could not serve it, and autoscaling was disabled.',
+    lesson: {
+      mitigation: 'Add capacity: scale the app tier out, and turn on autoscaling so it happens on its own next time (new instances take time to boot, so autoscaling alone reacts late). If you cannot scale fast enough, shed load at the edge to protect what you can serve.',
+      followUps: ['Autoscaling with headroom (target 60% CPU)', 'A CDN or edge cache in front of hot redirects', 'Load test at 3× peak'],
+    },
+    solution: [{ atSec: 45, design: (d) => setNode(d, 'app', { instances: 32 }), note: 'App instances 10 → 32' }],
+  },
+  {
+    id: 'campaign-backlog',
+    title: 'The campaign backlog',
+    tagline: 'Marketing emails every user at once. Password resets arrive an hour late.',
+    concepts: ['consumer lag', 'partitions cap parallelism'],
+    scenarioId: 'notifications',
+    trafficScale: 0.6,
+    design: () => withLogs(setNode(ref('notifications'), 'workers', { instances: 5 })),
+    page: { title: 'P2 · Notification delivery delayed', body: 'Queue lag on notification-send keeps growing. Password-reset emails arrive minutes late.' },
+    changes: [
+      { atSec: 0, text: 'Worker fleet scaled down from 14 to 5 (cost review)' },
+      { atSec: 28, text: 'Marketing: "Spring sale" campaign queued for all users' },
+    ],
+    events: [{ atSec: 30, failure: 'traffic_spike', target: 'client', params: { factor: 2 }, durationSec: 0 }],
+    slo: { errorRate: 0.01, p99Ms: 300, asyncDelaySec: 60 },
+    holdSec: 30,
+    durationSec: 300,
+    diagnosis: [
+      { id: 'consumers', text: 'The workers cannot consume as fast as messages arrive', correct: true, feedback: 'Yes. Kafka accepts everything (ingest is fine); the consumer group is the bottleneck, so lag grows without bound.' },
+      { id: 'kafka', text: 'Kafka is overloaded', correct: false, feedback: 'Broker ingest is far below capacity and producers get no errors. Messages are stored fine; nobody reads them fast enough.' },
+      { id: 'provider', text: 'The email provider is down', correct: false, feedback: 'The provider answers normally. Workers are busy, not failing.' },
+    ],
+    rootCause: 'The campaign doubled the message rate while the worker fleet had just been cut to 5. Consumption fell below production, so lag (and delivery delay) grew every second.',
+    lesson: {
+      mitigation: 'Add consumers, up to the partition count: each partition is read by one consumer in a group, so workers beyond the partition count sit idle (and still hold database connections, which can make things worse). Separate topics or priorities keep transactional mail (password resets) from waiting behind bulk campaigns.',
+      followUps: ['Separate topic or priority lane for transactional notifications', 'Autoscale workers on consumer lag, not CPU', 'Rate-limit bulk campaigns at the producer'],
+    },
+    solution: [{ atSec: 45, design: (d) => setNode(d, 'workers', { instances: 24 }), note: 'Workers 5 → 24' }],
+  },
+  {
+    id: 'slow-dependency',
+    title: 'The recommendations widget',
+    tagline: 'A side feature\'s API slows down and takes the whole store with it.',
+    concepts: ['kill switches', 'graceful degradation', 'bulkheads'],
+    scenarioId: 'url-shortener',
+    types: [
+      { id: 'page', label: 'GET /product/:id', share: 0.7, cls: 'read', reqKB: 0.4, respKB: 3, cacheable: true },
+      { id: 'recs', label: 'GET /recommendations', share: 0.3, cls: 'read', reqKB: 0.3, respKB: 1, external: true },
+    ],
+    trafficScale: 0.3,
+    design: storefront,
+    page: { title: 'P0 · Product pages failing', body: 'Error rate above 40% on the storefront. App servers report thread pools exhausted.' },
+    changes: [{ atSec: 25, text: 'Recommendations team: deploying a new ranking model' }],
+    events: [{ atSec: 30, failure: 'provider_degraded', target: 'recs', params: { latency: 40, capacity: 0.25 }, durationSec: 0 }],
+    flags: [{ id: 'recs', label: 'Recommendations widget', help: 'Hide "You may also like". Product pages keep working without it.', type: 'recs' }],
+    slo: SLO,
+    holdSec: 30,
+    durationSec: 240,
+    diagnosis: [
+      { id: 'threads', text: 'Slow calls to the recommendations API hold every app thread, so product pages starve too', correct: true, feedback: "Yes. Each slow call pins a thread for seconds (Little's law), the pool runs out, and requests that never touch the recommendations API fail as well." },
+      { id: 'db', text: 'The product database is overloaded', correct: false, feedback: 'Postgres is quiet. App threads are blocked waiting on the external API.' },
+      { id: 'traffic', text: 'Traffic spiked', correct: false, feedback: 'Traffic is flat. Latency of one dependency changed.' },
+    ],
+    rootCause: 'The new ranking model made the recommendations API 40× slower. With a 3 s timeout and no isolation, recommendation calls held all app threads, and product pages (which do not need recommendations) failed with them.',
+    lesson: {
+      mitigation: 'Turn the non-critical feature off. A kill switch removes the slow dependency from the request path in seconds; the store keeps selling without recommendations. A circuit breaker alone still fails the widget\'s own requests.',
+      followUps: ['Kill switches for every non-critical feature, tested regularly', 'Separate thread pools (bulkheads) per dependency', 'Short timeouts and a fallback (cached or popular items) for the widget'],
+    },
+    solution: [{ atSec: 45, flag: 'recs' }],
+  },
+  {
+    id: 'stadium-hot-key',
+    title: 'Concert night',
+    tagline: 'Fifty thousand riders request a car outside one stadium.',
+    concepts: ['hot partitions', 'partition key design'],
+    scenarioId: 'ride-sharing',
+    trafficScale: 1,
+    design: () => withLogs(setNode(ref('ride-sharing'), 'cache', { partitionKey: 'coarse' })),
+    page: { title: 'P1 · Matching failing downtown', body: 'Driver location updates and rider matching error in one area. One Redis shard at 100%, the others idle.' },
+    changes: [
+      { atSec: 0, text: 'Redis geo index keyed by city (key = city_id) since launch' },
+      { atSec: 25, text: 'Events calendar: stadium concert ends at 22:30' },
+    ],
+    events: [{ atSec: 30, failure: 'hot_key', target: 'cache', params: { share: 0.6 }, durationSec: 0 }],
+    slo: SLO,
+    holdSec: 30,
+    durationSec: 240,
+    diagnosis: [
+      { id: 'hot', text: 'One partition key (the city) concentrates all traffic on one shard', correct: true, feedback: 'Yes. Total load is within capacity, but every request for that city hashes to the same shard, so one shard melts while the rest idle.' },
+      { id: 'capacity', text: 'The Redis cluster is too small overall', correct: false, feedback: 'Average shard utilization is low. Adding shards does not help when one key decides the shard.' },
+      { id: 'kafka', text: 'Kafka is lagging', correct: false, feedback: 'Kafka is keyed by a fine-grained cell and is fine. The saturated thing is one Redis shard.' },
+    ],
+    rootCause: 'The Redis geo index was keyed by city. When one area spiked, every location update and match query for that city landed on a single Redis shard, which saturated while the rest of the cluster idled.',
+    lesson: {
+      mitigation: 'Use a finer key (a geohash cell) so one hot area spreads across shards. Adding shards cannot fix a hot key: the hash of one key always picks one shard.',
+      followUps: ['Shard by geohash cell, not by city', 'Alert on per-shard skew, not just cluster averages', 'Local caching for the hottest cells'],
+    },
+    solution: [{ atSec: 45, design: (d) => setNode(d, 'cache', { partitionKey: 'fine' }), note: 'Redis key → geohash cell' }],
+  },
+  {
+    id: 'region-down',
+    title: 'Region down',
+    tagline: 'us-east goes dark. Your standby region is fine. Your users still cannot reach it.',
+    concepts: ['DNS failover', 'TTL', 'multi-region'],
+    scenarioId: 'url-shortener',
+    trafficScale: 0.25,
+    design: twoRegions,
+    page: { title: 'P0 · Total outage', body: 'Every request fails. Cloud status page: "Elevated error rates in us-east". eu-west looks healthy but idle.' },
+    changes: [
+      { atSec: 0, text: 'DNS failover record created last year; health checks disabled after a false alarm' },
+      { atSec: 29, text: 'Provider status: us-east networking incident' },
+    ],
+    events: [{ atSec: 30, failure: 'node_down', target: 'lbA', durationSec: 0 }],
+    slo: SLO,
+    holdSec: 30,
+    durationSec: 240,
+    diagnosis: [
+      { id: 'dns', text: 'The primary region is down and DNS keeps sending users there because health checks are off', correct: true, feedback: 'Yes. The standby region is healthy and idle; nothing tells DNS to stop answering with the dead region.' },
+      { id: 'db', text: 'DynamoDB is down', correct: false, feedback: 'The global table answers fine from eu-west. Requests never reach it.' },
+      { id: 'capacity', text: 'eu-west lacks capacity', correct: false, feedback: 'eu-west is idle: it gets no traffic at all.' },
+    ],
+    rootCause: 'The us-east load balancer became unreachable. DNS failover was configured, but with health checks disabled DNS never stopped returning the us-east address.',
+    lesson: {
+      mitigation: 'Enable health-checked failover. Even then, users move only as cached DNS answers expire: detection (~30 s) plus the TTL. A low TTL set before the incident makes failover faster; lowering it during the incident does not help answers already cached.',
+      followUps: ['Keep health checks on, tuned to avoid flapping', 'TTL of 60 s or less on failover records', 'Regular failover drills (game days)', 'Consider anycast or a global load balancer for faster failover'],
+    },
+    solution: [{ atSec: 45, design: (d) => setNode(d, 'dns', { healthChecks: true }), note: 'DNS health checks on' }],
+  },
+  {
+    id: 'double-trouble',
+    title: 'Double trouble',
+    tagline: 'You fix the first incident. Then a second, unrelated one starts.',
+    concepts: ['incident command', 'multiple failures'],
+    scenarioId: 'url-shortener',
+    trafficScale: 0.6,
+    design: () => withLogs(setNode(base(), 'cache', { replicas: 0 })),
+    page: { title: 'P1 · Elevated 5xx on redirect API', body: 'Error rate above 1% after this afternoon\'s deploy.' },
+    morePages: [{ atSec: 110, title: 'P0 · Redirect API failing again', body: 'Error rate above 30%. Postgres CPU pegged. Redis health check failing.' }],
+    changes: [
+      { atSec: 0, text: 'Redis replica removed last week (cost)' },
+      { atSec: 28, text: 'Deployed app v2.4.1' },
+    ],
+    events: [
+      { atSec: 30, failure: 'bad_deploy', target: 'app', params: { errorRate: 0.15 }, durationSec: 0 },
+      { atSec: 110, failure: 'node_down', target: 'cache', durationSec: 0 },
+    ],
+    slo: SLO,
+    holdSec: 30,
+    durationSec: 300,
+    diagnosis: [
+      { id: 'two', text: 'Two separate incidents: a bad deploy, then a Redis crash', correct: true, feedback: 'Yes. The first was fixed by rolling back; the second has different symptoms (Postgres overloaded, Redis down) and a different fix.' },
+      { id: 'rollback', text: 'The rollback caused the second outage', correct: false, feedback: 'The rollback finished well before; the new errors come from Postgres being flooded after Redis died.' },
+      { id: 'deploy', text: 'The deploy is still broken', correct: false, feedback: 'The app error signature (exceptions) is gone; now the database is overloaded.' },
+    ],
+    rootCause: 'v2.4.1 shipped a request-handler bug (fixed by rollback). Later, the only Redis node crashed, and with no replica every read fell through to Postgres.',
+    lesson: {
+      mitigation: 'Treat each page as its own investigation: confirm the first mitigation worked, then look at the new symptoms instead of assuming the old cause. On a real team, an incident commander keeps track of both.',
+      followUps: ['Incident commander role for overlapping incidents', 'Restore the Redis replica', 'Canary deploys'],
+    },
+    solution: [
+      { atSec: 45, action: 'rollback', nodeId: 'app' },
+      { atSec: 125, action: 'restart', nodeId: 'cache' },
+    ],
+  },
+  {
+    id: 'false-alarm',
+    title: 'The 3 a.m. page',
+    tagline: 'The same alert, for the third time this week. Do you touch production?',
+    concepts: ['alert fatigue', 'SLO burn-rate alerts'],
+    scenarioId: 'url-shortener',
+    trafficScale: 0.6,
+    design: () => withLogs(base()),
+    page: { title: 'P2 · p99 above 200 ms', body: 'Third page this week for this alert. The previous two cleared on their own within a minute.' },
+    changes: [{ atSec: 0, text: 'Nightly autovacuum scheduled on the links table at 03:00' }],
+    events: [{ atSec: 30, failure: 'slow', target: 'db', params: { factor: 80, capacity: 0.9 }, durationSec: 25 }],
+    expectNoAction: true,
+    slo: SLO,
+    holdSec: 30,
+    durationSec: 180,
+    diagnosis: [
+      { id: 'blip', text: 'A short, self-resolving slowdown (autovacuum); watch it, do not act', correct: true, feedback: 'Yes. Errors stay near zero, latency is already recovering, and the timing matches the vacuum job. The alert is the problem: it pages on a blip that does not threaten the SLO.' },
+      { id: 'failover', text: 'Postgres is failing: fail over now', correct: false, feedback: 'A failover causes a real outage (connections drop, ~10 s of errors) to fix something that is fixing itself.' },
+      { id: 'deploy', text: 'A deploy went bad', correct: false, feedback: 'Nothing was deployed tonight.' },
+    ],
+    rootCause: 'Autovacuum on a large table briefly slowed Postgres. Latency crossed the 200 ms threshold for about half a minute and recovered without intervention.',
+    lesson: {
+      mitigation: 'Sometimes the right action is none. Every production change has risk; a restart or failover here turns a blip into an outage. Fix the alert instead: page on SLO burn rate (errors or latency budget consumed over a window), not on one threshold crossing.',
+      followUps: ['Replace threshold alerts with multi-window SLO burn-rate alerts', 'Move the vacuum job or tune it', 'Track pages per week: alert fatigue is a reliability risk'],
+    },
+    solution: [],
+  },
+  {
+    id: 'cluster-upgrade',
+    title: 'Cluster upgrade',
+    tagline: 'The platform team is upgrading Kubernetes nodes. Your service goes down with every drain.',
+    concepts: ['Kubernetes', 'PodDisruptionBudget', 'voluntary disruptions'],
+    scenarioId: 'url-shortener',
+    trafficScale: 0.15,
+    design: () => withLogs(setNode(base(), 'app', { runtime: 'k8s', instances: 3, pdb: false })),
+    page: { title: 'P1 · Redirect API down for ~30 s at a time', body: 'Errors spike to 100% every few minutes, then recover. It started with the cluster upgrade.' },
+    changes: [
+      { atSec: 0, text: 'Redirect service: 3 pods, no PodDisruptionBudget, no pod anti-affinity' },
+      { atSec: 25, text: 'Platform team: rolling upgrade of cluster prod-1 (drains one node every 45 s)' },
+    ],
+    events: [30, 75, 120, 165, 210].map((atSec) => ({ atSec, failure: 'node_drain', target: 'app', durationSec: 30 })),
+    slo: SLO,
+    holdSec: 30,
+    durationSec: 240,
+    diagnosis: [
+      { id: 'pdb', text: 'Each node drain evicts all redirect pods at once: they were packed on one node and nothing limits voluntary evictions', correct: true, feedback: 'Yes. A drain is a voluntary disruption: Kubernetes evicts every pod on the node unless a PodDisruptionBudget forbids it. With three pods on one node, one drain is a full outage.' },
+      { id: 'crash', text: 'The pods are crashing (CrashLoopBackOff)', correct: false, feedback: 'The pods are evicted and rescheduled, not crashing: the events line up exactly with the drains.' },
+      { id: 'traffic', text: 'Traffic spikes every few minutes', correct: false, feedback: 'Traffic is flat; capacity disappears and comes back.' },
+    ],
+    rootCause: 'Three replicas with no PodDisruptionBudget and no anti-affinity ended up on the same node. Every drain during the upgrade evicted all of them together, so the service was down until they were rescheduled.',
+    lesson: {
+      mitigation: 'Add a PodDisruptionBudget (maxUnavailable: 1) so drains wait for replacements, and run enough replicas that losing one is fine. Pod anti-affinity or topology spread constraints keep replicas on different nodes.',
+      followUps: ['PDBs on every production deployment', 'Topology spread constraints across nodes and zones', 'Capacity for N−1 pods at peak'],
+    },
+    solution: [{ atSec: 40, design: (d) => setNode(d, 'app', { pdb: true, instances: 5 }), note: 'PodDisruptionBudget on, 3 → 5 pods' }],
+  },
+];
+
+export const getShift = (id: string) => SHIFTS.find((s) => s.id === id);
