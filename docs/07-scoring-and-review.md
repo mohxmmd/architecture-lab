@@ -10,7 +10,7 @@ Scoring then combines the run's metrics with **structural rules** applied to the
 |---|---|
 | Availability | successful legitimate requests ÷ legitimate requests over the whole run ≥ target |
 | Latency | p99 measured at peak (outside the incident window) ≤ target |
-| Budget | monthly cost ≤ budget |
+| Budget | monthly cost ≤ budget (the bill is read in steady state at peak, just before the incident, and scaled to average traffic) |
 | Async delay | max async delay ≤ `maxAsyncDelaySec` (when set) |
 | Duplicates | duplicate side effects ≤ `maxDuplicates` (payments: 0) |
 | Message loss | lost messages ≤ `maxLostMessages` (when set) |
@@ -33,6 +33,15 @@ A scenario **passes** when every requirement passes.
 availability 20, latency 15, consistency 10, cost 15, security 8, observability 7, complexity 10.
 
 ## Review page
+- **Show the solution** (`ui/phases/SolutionPanel.tsx`): a button reveals the scenario's
+  `SolutionGuide`. The reference design is drawn with each component's peak load and monthly cost
+  and a note on why it is there; a numbered walkthrough derives it from the numbers. A side-by-side
+  table compares your design, the reference and every alternative, each run in the evaluation worker
+  (`evaluateQuick`: the scenario run plus capacity search, no test cases). Then: spend by component
+  type (yours vs the reference), alternative cards (pros, cons, when to choose, diagram, "Try it in
+  the canvas"), the reference's bill line by line with the real product and list price behind each
+  line (`ComponentDefinition.pricing`), and "Did you know?" facts. Opening a design in the canvas
+  saves yours as a version first and keeps it one undo away.
 - **Mission result** (`scoring/result.ts`): 0–3 stars (1 = requirements met, 2 = score 70+,
   3 = score 85+ using ≤ 80% of the budget), a letter grade, budget used, **budget saved per month and
   year**, and a verdict that names idle spend (nodes under 15% load). Next step: the next study-path

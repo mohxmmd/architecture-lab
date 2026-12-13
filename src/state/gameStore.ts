@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { EvaluationResult } from '../engine/evaluate';
 import type { Design, RequestType } from '../engine/types';
+import type { PhaseTimes } from '../learn/interview';
 import { clearDraft, clearPhases, loadDraft, loadPhases, saveDraft, savePhases } from '../persistence/storage';
 import { getScenario } from '../scenarios';
 import type { Scenario } from '../scenarios/schema';
@@ -13,12 +14,12 @@ import { useSim, type SimSetup } from './simStore';
 
 export type View = 'home' | 'scenario' | 'sandbox' | 'lab' | 'oncall';
 export type Phase = 'brief' | 'clarify' | 'estimate' | 'design' | 'review';
-export const PHASES: { id: Phase; label: string }[] = [
-  { id: 'brief', label: 'Brief' },
-  { id: 'clarify', label: 'Clarify' },
-  { id: 'estimate', label: 'Estimate' },
-  { id: 'design', label: 'Design & Run' },
-  { id: 'review', label: 'Review' },
+export const PHASES: { id: Phase; label: string; hint: string }[] = [
+  { id: 'brief', label: 'Brief', hint: 'Read the problem: what to build and for whom' },
+  { id: 'clarify', label: 'Clarify', hint: 'Ask questions to uncover traffic, latency and budget (optional)' },
+  { id: 'estimate', label: 'Estimate', hint: 'Guess the scale before you build (optional)' },
+  { id: 'design', label: 'Design & Run', hint: 'Build on the canvas and run real traffic through it' },
+  { id: 'review', label: 'Review', hint: 'Submit from the canvas to see your score and the solution' },
 ];
 
 export interface SandboxSettings {
@@ -118,6 +119,10 @@ interface GameState {
   score: ScoreReport | null;
   reviewAnswers: Record<string, string>;
   sandbox: SandboxSettings;
+  /** Interview mode for the current scenario run: a wall-clock timer with time per phase. */
+  interview: InterviewClock | null;
+  startInterview: () => void;
+  stopInterview: () => void;
   goHome: () => void;
   openScenario: (id: string) => void;
   openSandbox: () => void;
@@ -135,6 +140,25 @@ interface GameState {
   runReview: (prediction?: string | null) => void;
   answerReview: (qid: string, text: string) => void;
   updateSandbox: (patch: Partial<SandboxSettings>) => void;
+}
+
+export interface InterviewClock {
+  startedAt: number;
+  phaseStartedAt: number;
+  /** Time already spent per phase, not counting the current stretch. */
+  times: PhaseTimes;
+}
+
+/** Time per phase including the stretch in progress. */
+export function interviewTimes(clock: InterviewClock, phase: Phase, now: number): PhaseTimes {
+  return { ...clock.times, [phase]: (clock.times[phase] ?? 0) + Math.max(0, now - clock.phaseStartedAt) };
+}
+
+/** Closes the current phase's stretch on the interview clock when the phase changes. */
+function clockAfterPhaseChange(clock: InterviewClock | null, from: Phase, to: Phase): InterviewClock | null {
+  if (!clock || from === to) return clock;
+  const now = Date.now();
+  return { ...clock, phaseStartedAt: now, times: interviewTimes(clock, from, now) };
 }
 
 export const scope = (g: { view: View; scenarioId: string | null }) => (g.view === 'scenario' && g.scenarioId ? g.scenarioId : 'sandbox');
@@ -157,6 +181,12 @@ export const useGame = create<GameState>((set, get) => ({
   score: null,
   reviewAnswers: {},
   sandbox: DEFAULT_SANDBOX,
+  interview: null,
+  startInterview() {
+    const now = Date.now();
+    set({ interview: { startedAt: now, phaseStartedAt: now, times: {} } });
+  },
+  stopInterview: () => set({ interview: null }),
   goHome() {
     useSim.getState().pause();
     useOnCall.getState().close();
@@ -185,6 +215,7 @@ export const useGame = create<GameState>((set, get) => ({
       evaluation: null,
       score: null,
       reviewAnswers: {},
+      interview: null,
     });
   },
   openSandbox() {
@@ -212,7 +243,7 @@ export const useGame = create<GameState>((set, get) => ({
     useOnCall.getState().open(kind, id);
     set({ view: 'oncall', scenarioId: null, evaluation: null, score: null });
   },
-  setPhase: (p) => set({ phase: p }),
+  setPhase: (p) => set({ phase: p, interview: clockAfterPhaseChange(get().interview, get().phase, p) }),
   ask(qid) {
     const { asked, scenarioId } = get();
     const s = scenarioId ? getScenario(scenarioId) : undefined;
@@ -240,7 +271,7 @@ export const useGame = create<GameState>((set, get) => ({
     const s = scenarioId ? getScenario(scenarioId) : undefined;
     if (!s) return;
     useSim.getState().pause();
-    set({ evaluating: true, phase: 'review', evaluation: null, tests: null, evalError: null, score: null, reviewAnswers: {}, ...(prediction !== undefined ? { prediction } : {}) });
+    set({ evaluating: true, phase: 'review', interview: clockAfterPhaseChange(get().interview, get().phase, 'review'), evaluation: null, tests: null, evalError: null, score: null, reviewAnswers: {}, ...(prediction !== undefined ? { prediction } : {}) });
     persistPhases();
     const design = useDesign.getState().design;
     saveDraft(s.id, design);

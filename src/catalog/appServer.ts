@@ -1,5 +1,6 @@
 import type { ComponentDefinition } from '../engine/types';
 import { bool, egressGB, num, SIZE_COST, sizeField, str } from './common';
+import { computePrice, fmtTB, INTERNET_EGRESS, tiered } from './pricing';
 import { processCompute } from './compute';
 
 export const appServer: ComponentDefinition = {
@@ -62,8 +63,9 @@ export const appServer: ComponentDefinition = {
   process: (inflow, ctx) => processCompute(inflow, ctx, false),
   cost(cfg, u) {
     const gb = egressGB(u.fromRoles, ['client', 'lb', 'gateway'], u.types);
-    const lines = [{ label: `App servers ×${u.instances.toFixed(0)}`, usd: (SIZE_COST[str(cfg, 'size', 'medium')] ?? 70) * u.instances }];
-    if (gb > 1) lines.push({ label: 'App egress to internet', usd: gb * 0.09 });
+    const p = computePrice((SIZE_COST[str(cfg, 'size', 'medium')] ?? 70) * u.instances, u.pricingModel);
+    const lines = [{ label: `App servers ×${u.instances.toFixed(0)}${bool(cfg, 'autoscale') ? ' (avg, autoscaled)' : ''}${p.note}`, usd: p.usd }];
+    if (gb > 1) lines.push({ label: `App egress to internet (${fmtTB(gb)})`, usd: tiered(gb, INTERNET_EGRESS) });
     return lines;
   },
   learn: {
@@ -72,6 +74,8 @@ export const appServer: ComponentDefinition = {
     realWorld: 'Your Node.js, Python, Go or Java service running on VMs or as Kubernetes pods.',
     pairsWith: 'A load balancer in front to share traffic; a cache and a database behind it.',
   },
+  pricing:
+    'Small / Medium / Large ≈ AWS c7g.large / xlarge / 2xlarge (2 / 4 / 8 vCPU) on a 1-year Savings Plan, ~$0.048 / $0.096 / $0.19 per hour. On-demand list is $0.0725 / $0.145 / $0.29 per hour ($53 / $106 / $212 a month). Internet egress is $0.09/GB for the first 10 TB a month, falling to $0.05/GB beyond 150 TB.',
   tradeoffs: {
     pros: ['Stateless: scale out by adding instances', 'Autoscaling follows demand'],
     cons: ['Every instance opens DB connections', 'Threads block on slow dependencies (cascading failures)', 'Autoscaling reacts in tens of seconds, not instantly'],

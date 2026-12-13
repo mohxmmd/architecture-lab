@@ -90,6 +90,9 @@ export function generateLogs(frame: SimFrame, design: Design, registry: Registry
         case 'NO_HEALTHY_BACKENDS':
           L('ERROR', '503: no healthy upstream');
           break;
+        case 'DEAD_BACKEND_IN_ROTATION':
+          L('ERROR', '502: upstream connect error (a dead instance is still in rotation; health checks are off)');
+          break;
         case 'CDN_LOW_HIT':
           L('WARN', `edge hit ratio ${pct(num(m.extra.hitRatio))}: origin fetches surging`);
           break;

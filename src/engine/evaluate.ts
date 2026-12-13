@@ -138,7 +138,11 @@ export function evaluate(design: Design, spec: EvalSpec, registry: Registry, opt
   let peakFrame: SimFrame | null = null;
   let worstIncFrame: SimFrame | null = null;
   const incEnd = inc ? inc.atSec + inc.durationSec : -1;
+  // The bill is read in steady state, just before the incident: an outage or failover at the end of
+  // the run would otherwise skew usage-based lines (egress, requests) toward whatever was serving then.
+  let bill: ReturnType<Simulator['costBreakdown']> | null = null;
   for (let i = 0; i < ticks; i++) {
+    if (inc && incTarget && i === Math.round(inc.atSec * 10)) bill = sim.costBreakdown();
     if (inc && incTarget && i === Math.round(inc.atSec * 10)) sim.injectFailure(inc.failure, incTarget, inc.params ?? {}, inc.durationSec);
     const f = sim.step();
     // Measured on the last healthy frame: a node that is already down reports no metrics.
@@ -177,7 +181,8 @@ export function evaluate(design: Design, spec: EvalSpec, registry: Registry, opt
   const pf = peakFrame ?? last;
   const availability = attempted > 0 ? good / attempted : 1;
   const p99Peak = pctOf(peakP99, 0.9);
-  const cost = sim.costBreakdown().reduce((a, g) => a + g.lines.reduce((s, l) => s + l.usd, 0), 0);
+  bill ??= sim.costBreakdown();
+  const cost = bill.reduce((a, g) => a + g.lines.reduce((s, l) => s + l.usd, 0), 0);
   const req = spec.requirements;
   const staleRate = legitTotal > 0 ? stale / legitTotal : 0;
   const checks: RequirementCheck[] = [
@@ -223,7 +228,7 @@ export function evaluate(design: Design, spec: EvalSpec, registry: Registry, opt
     lostMessages: lost,
     staleReadRate: staleRate,
     cost,
-    costBreakdown: sim.costBreakdown(),
+    costBreakdown: bill,
     peakNodeUtil: peakUtil,
     peakFrame: pf,
     bottleneck: findBottleneck(pf, design, registry, 0.7),

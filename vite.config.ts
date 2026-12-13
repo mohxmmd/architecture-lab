@@ -1,5 +1,5 @@
 import { defineConfig } from 'vitest/config';
-import type { Plugin } from 'vite';
+import type { Plugin, ProxyOptions } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
@@ -28,8 +28,32 @@ const cspMeta = (): Plugin => ({
   transformIndexHtml: (html) => html.replace('<meta charset="UTF-8" />', `<meta charset="UTF-8" />\n    <meta http-equiv="Content-Security-Policy" content="${CSP}" />`),
 });
 
+/**
+ * Dev/preview proxy to the API server. Keeps the browser's Host header (changeOrigin: false) because
+ * the server's CSRF check compares it with Origin. When no API server is running, the health probe
+ * gets a quiet 200 `{ ok: false }` instead of a proxy 500, so local-only mode logs no browser errors.
+ */
+const apiProxy: ProxyOptions = {
+  target: 'http://localhost:8787',
+  changeOrigin: false,
+  configure: (proxy) =>
+    proxy.on('error', (_err, req, res) => {
+      if (!('writeHead' in res) || res.headersSent) return;
+      const health = req.url?.startsWith('/api/health');
+      res.writeHead(health ? 200 : 503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(health ? { ok: false } : { error: 'The Architecture Lab server is not running.' }));
+    }),
+};
+
 export default defineConfig({
   plugins: [react(), tailwindcss(), cspMeta()],
+  // The project-root .env belongs to the API server (it sets NODE_ENV=development). Vite would read
+  // it too and build React's development bundle with import.meta.env.DEV on (exposing window.__al).
+  // The web app reads no env files, so point Vite at a folder that has none.
+  envDir: 'web-env',
+  // In development the API runs separately (npm run dev:server); proxying keeps it same-origin, like production.
+  server: { proxy: { '/api': apiProxy } },
+  preview: { proxy: { '/api': apiProxy } },
   build: {
     rollupOptions: {
       output: {
@@ -47,6 +71,7 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'server/**/*.test.ts'],
+    setupFiles: ['src/test/yieldBetweenTests.ts'],
   },
 });

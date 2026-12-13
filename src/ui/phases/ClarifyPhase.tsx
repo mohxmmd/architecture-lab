@@ -3,6 +3,7 @@ import { getScenario } from '../../scenarios';
 import { clarifyScore } from '../../scoring/interview';
 import { useGame } from '../../state/gameStore';
 import { Button, Card, cx, Pill } from '../common';
+import { TalkItThrough } from '../learn/Interview';
 
 export function ClarifyPhase() {
   const id = useGame((s) => s.scenarioId);
@@ -16,6 +17,7 @@ export function ClarifyPhase() {
   return (
     <div className="mx-auto grid max-w-6xl grid-cols-[1fr_380px] gap-6 px-6 py-8">
       <div>
+        <TalkItThrough phase="clarify" />
         <h2 className="mb-1 text-2xl font-bold">Clarify the requirements</h2>
         <p className="mb-4 text-ink-300">“{s.brief}” Ask what you need to know before designing. Good engineers ask about scale, access patterns, SLAs and constraints before choosing technology.</p>
         <div className="mb-3 text-sm text-ink-400">

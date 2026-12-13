@@ -66,3 +66,25 @@ availability, lowest passing cost, best architecture score.
 2. **Scaling:** horizontal scaling, queues, workers, rate limiting.
 3. **Distributed systems:** replication, partitioning, ordering, idempotency, fanout.
 4. **Large scale / staff:** multi-tenant isolation, noisy neighbors, cascading failures.
+
+## Concept review (spaced repetition)
+Passing a level earns its concept tags. `src/learn/questions.ts` holds 2–4 questions per concept
+("choice" and "predict what happens"), each with a why-explanation; `learn.test.ts` checks that every
+concept a scenario awards has at least two. `src/learn/schedule.ts` is a Leitner scheduler: a right
+answer moves the concept up a box (next review in 1, 2, 4, 8, 16, 32 days), a wrong one resets it
+to tomorrow. State lives in `state/reviewStore.ts` (`al.review` in localStorage), synced from the
+concepts in progress. Home shows "Review (N due)" in the rank card and a "Keep practising" section;
+the review screen (`ui/learn/ConceptReview.tsx`) asks up to 8 due concepts, or the weakest ones for
+extra practice. Option order is shuffled deterministically per question and attempt.
+
+## Interview mode
+A switch on a scenario's brief starts a 45-minute wall clock (`gameStore.interview`). Time is
+accumulated per phase on every phase change; the suggested split is brief 2, clarify 6, estimate 5,
+design 25, review 7 minutes (`src/learn/interview.ts`). Brief, Clarify and Estimate show "Say it out
+loud" prompts with the timer (`ui/learn/Interview.tsx`). `InterviewTimer` and `InterviewSummary`
+render nothing outside interview mode, so they can be mounted anywhere (header, workbench, review).
+Opening a scenario again resets the clock.
+
+## Cost challenges
+`cost-<scenarioId>` levels (`scenarios/costChallenges.ts`) start from a working but bloated design;
+Home lists them under "Keep practising → Cut the bill".

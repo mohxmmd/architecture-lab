@@ -1,5 +1,6 @@
 import type { ComponentDefinition, Flow, Forward } from '../engine/types';
 import { asyncTo, byRole, egressGB, MONTH_SEC, standard } from './common';
+import { fmtTB, INTERNET_EGRESS, tiered } from './pricing';
 
 const CAPACITY = 1_000_000;
 const TRANSFER_KB_PER_MS = 100; // ~100 MB/s per stream
@@ -45,7 +46,7 @@ export const objectStorage: ComponentDefinition = {
       { label: 'GET requests', usd: ((gets * MONTH_SEC) / 1e6) * 0.4 },
       { label: 'PUT requests', usd: ((puts * MONTH_SEC) / 1e6) * 5 },
     ];
-    if (egress > 1) lines.push({ label: 'Egress to internet', usd: egress * 0.09 });
+    if (egress > 1) lines.push({ label: `Egress to internet (${fmtTB(egress)})`, usd: tiered(egress, INTERNET_EGRESS) });
     return lines;
   },
   learn: {
@@ -54,6 +55,8 @@ export const objectStorage: ComponentDefinition = {
     realWorld: 'Amazon S3, Google Cloud Storage, Azure Blob Storage, Cloudflare R2.',
     pairsWith: 'A CDN in front to serve files close to users, and queue events to process new uploads.',
   },
+  pricing:
+    'Amazon S3 Standard: $0.023/GB-month (first 50 TB), $0.0004 per 1,000 GETs, $0.005 per 1,000 PUTs, and internet egress from $0.09/GB. Transfer from S3 to CloudFront is free, which is one reason a bucket makes a cheap CDN origin.',
   tradeoffs: {
     pros: ['Practically unlimited scale', '11 nines durability', 'Cheap per GB', 'Presigned URLs: clients upload directly'],
     cons: ['~30ms+ latency', 'Internet egress is expensive (front it with a CDN)', 'Not a database: no queries'],

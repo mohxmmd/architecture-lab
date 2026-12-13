@@ -16,3 +16,10 @@ export function runReviewEvaluation(design: Design, scenarioId: string): ReviewE
   const evaluation = evaluate(design, s, getComponent);
   return { evaluation, tests: runTestCases(design, s, evaluation) };
 }
+
+/** Just the scenario run and its capacity search: for comparing the reference and alternative designs. */
+export function runQuickEvaluation(design: Design, scenarioId: string): EvaluationResult {
+  const s = getScenario(scenarioId);
+  if (!s) throw new Error(`Unknown scenario ${scenarioId}`);
+  return evaluate(design, s, getComponent);
+}

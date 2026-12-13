@@ -50,7 +50,14 @@ automatically. Document it in `docs/05-component-catalog.md`.
 **Add a scenario:** create `src/scenarios/<id>.ts` exporting a `Scenario` and register it in
 `src/scenarios/index.ts`. It must include a `naiveSolution` that FAILS its requirements and a
 `referenceSolution` that PASSES them. `src/scenarios/scenarios.test.ts` checks both
-automatically. Document it in `docs/06-scenarios.md`.
+automatically. Add its answer key in `src/scenarios/solutions/<id>.ts` (a `SolutionGuide`:
+walkthrough, a note per reference node, alternatives with designs and `expect`, facts) and register it
+in `solutions/index.ts`; `src/scenarios/solutions.test.ts` runs every alternative and checks its
+`expect`, so quote only numbers the simulator shows. Document it in `docs/06-scenarios.md`.
+
+**Prices:** shared unit prices and volume tiers live in `src/catalog/pricing.ts` (AWS us-east-1 list
+prices). After a price change, run the tests: scenario budgets and the numbers quoted in solution
+guides are checked against the simulation.
 
 **Random challenges:** `getScenario('random-<seed>')` regenerates a challenge from `src/scenarios/generator.ts`.
 New workload families need a reference builder sized from the numbers; `generator.test.ts` checks many seeds.

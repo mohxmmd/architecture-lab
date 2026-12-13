@@ -1,10 +1,11 @@
-import { AlertTriangle, ArrowLeft, ArrowRight, CheckCircle2, CircleDollarSign, Dices, Gauge, Home, Loader2, Save, ShieldAlert, Sparkles, Star, XCircle } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ArrowRight, BookOpen, CheckCircle2, CircleDollarSign, Dices, Gauge, Home, Loader2, Save, ShieldAlert, Sparkles, Star, XCircle } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Area, CartesianGrid, ComposedChart, Line, ReferenceArea, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { diffDesigns } from '../../persistence/diff';
 import { saveVersion } from '../../persistence/storage';
 import { getScenario, STUDY_PATH } from '../../scenarios';
-import { DIFFICULTY_LABEL, generatedId, parseGeneratedId } from '../../scenarios/generator';
+import { DIFFICULTY_LABEL, parseGeneratedId, randomChallengeId } from '../../scenarios/generator';
+import { getSolution } from '../../scenarios/solutions';
 import { clarifyScore, estimateScore } from '../../scoring/interview';
 import { buildPostmortem } from '../../scoring/postmortem';
 import { judgePrediction, missionResult, STAR_RULES, type MissionResult } from '../../scoring/result';
@@ -16,7 +17,12 @@ import { useDesign } from '../../state/designStore';
 import { useGame } from '../../state/gameStore';
 import { useProgress } from '../../state/progressStore';
 import { useSim } from '../../state/simStore';
+import type { Design } from '../../engine/types';
 import { Button, Card, cx, fmtMs, fmtRps, fmtUsd, SectionTitle } from '../common';
+import { LeaderboardCard } from '../account/Leaderboard';
+import { ShareButton } from '../account/Share';
+import { InterviewSummary } from '../learn/Interview';
+import { SolutionPanel } from './SolutionPanel';
 
 const scoreColor = (v: number) => (v >= 80 ? '#34d399' : v >= 60 ? '#fbbf24' : '#f87171');
 
@@ -34,6 +40,7 @@ export function ReviewPhase() {
   const tests = useGame((s) => s.tests);
   const evalError = useGame((s) => s.evalError);
   const prediction = useGame((s) => s.prediction);
+  const interview = useGame((s) => !!s.interview);
   const { setPhase, answerReview, goHome, runReview } = useGame.getState();
   const design = useDesign((s) => s.design);
   const incident = useSim((s) => s.incident);
@@ -41,6 +48,8 @@ export function ReviewPhase() {
   const [gained, setGained] = useState<number | null>(null);
   const [saved, setSaved] = useState(false);
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
+  const [showSolution, setShowSolution] = useState(false);
+  const solutionRef = useRef<HTMLDivElement>(null);
   const recordedFor = useRef<unknown>(null);
   const s = id ? getScenario(id) : undefined;
 
@@ -101,6 +110,30 @@ export function ReviewPhase() {
     );
   }
   const inc = s.incident;
+  const guide = getSolution(s);
+  const saveMine = () => {
+    if (saved) return;
+    saveVersion(s.id, structuredClone(design), {
+      passed: ev.passed,
+      overall: score.overall,
+      availability: ev.availability,
+      p99: ev.p99Peak,
+      cost: ev.cost,
+      maxRps: ev.maxSustainableRps,
+      timeline: ev.timeline.map((p) => ({ t: p.t, rps: p.rps, goodput: p.goodput, errorRate: p.errorRate, p99: p.p99 })),
+    });
+    setSaved(true);
+  };
+  /** Loads a solution design into the canvas. Yours is saved as a version first and stays one undo away. */
+  const openDesign = (d: Design) => {
+    saveMine();
+    useDesign.getState().setDesign(structuredClone(d), false);
+    setPhase('design');
+  };
+  const revealSolution = () => {
+    setShowSolution(true);
+    requestAnimationFrame(() => solutionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  };
   const chart = ev.timeline.map((p) => ({ ...p, errPct: p.errorRate * 100 }));
   return (
     <div className="mx-auto max-w-6xl px-6 py-6">
@@ -109,21 +142,8 @@ export function ReviewPhase() {
           <ArrowLeft size={15} /> Back to design
         </Button>
         <div className="flex gap-2">
-          <Button
-            disabled={saved}
-            onClick={() => {
-              saveVersion(s.id, structuredClone(design), {
-                passed: ev.passed,
-                overall: score.overall,
-                availability: ev.availability,
-                p99: ev.p99Peak,
-                cost: ev.cost,
-                maxRps: ev.maxSustainableRps,
-                timeline: ev.timeline.map((p) => ({ t: p.t, rps: p.rps, goodput: p.goodput, errorRate: p.errorRate, p99: p.p99 })),
-              });
-              setSaved(true);
-            }}
-          >
+          <ShareButton design={design} scenarioId={s.id} title={`${s.title}: ${ev.passed ? 'passing' : 'work in progress'}, ${fmtUsd(ev.cost)}/month`} />
+          <Button disabled={saved} onClick={saveMine}>
             <Save size={14} /> {saved ? 'Saved' : 'Save as version'}
           </Button>
           <Button onClick={goHome}>
@@ -150,12 +170,55 @@ export function ReviewPhase() {
         </div>
       </Card>
 
-      <MissionCard r={result} actions={<NextActions scenarioId={s.id} passed={ev.passed} />} />
+      <MissionCard
+        r={result}
+        actions={
+          <>
+            <NextActions scenarioId={s.id} passed={ev.passed} />
+            {guide && !showSolution && (
+              <Button className="px-4 py-2" onClick={revealSolution}>
+                <BookOpen size={15} /> Show the solution
+              </Button>
+            )}
+          </>
+        }
+      />
 
-      <div className={cx('mb-4 grid gap-4', prediction ? 'grid-cols-[2fr_1fr]' : 'grid-cols-1')}>
+      <div className={cx('mb-4 grid grid-cols-1 gap-4', (prediction || interview) && 'lg:grid-cols-[2fr_1fr]')}>
         {tests && <TestCasesCard tests={tests} />}
-        {prediction && <PredictionCard prediction={prediction} />}
+        {(prediction || interview) && (
+          <div className="flex flex-col gap-4">
+            {prediction && <PredictionCard prediction={prediction} />}
+            <InterviewSummary />
+          </div>
+        )}
       </div>
+
+      <div className="mb-4 empty:hidden">
+        <LeaderboardCard scenarioId={s.id} design={design} reviewKey={ev} />
+      </div>
+
+      {guide && (
+        <div ref={solutionRef} className="mb-4 scroll-mt-4">
+          {showSolution ? (
+            <SolutionPanel scenario={s} guide={guide} yours={ev} yourDesign={design} onOpen={openDesign} />
+          ) : (
+            <Card className="flex flex-wrap items-center gap-4 border-sky-500/30 bg-sky-500/5 p-4">
+              <BookOpen className="shrink-0 text-sky-300" size={22} />
+              <div className="min-w-0 flex-1">
+                <div className="text-[14px] font-semibold text-ink-100">See how it could be built</div>
+                <p className="text-[12.5px] text-ink-300">
+                  The reference design and why each part is there, {guide.alternatives.length} other ways to build it (each one simulated against this brief), what it all costs at real cloud prices, and some real-world facts.
+                  {!ev.passed && ' Want one more try first? Go back to the design; the solution stays here.'}
+                </p>
+              </div>
+              <Button variant="primary" className="px-4 py-2" onClick={revealSolution}>
+                <BookOpen size={15} /> Show the solution
+              </Button>
+            </Card>
+          )}
+        </div>
+      )}
 
       <div className="mb-4 grid grid-cols-[1fr_1fr] gap-4">
         <Card className="p-4">
@@ -409,7 +472,7 @@ function NextActions({ scenarioId, passed }: { scenarioId: string; passed: boole
       )}
       {passed && idx === STUDY_PATH.length - 1 && <div className="text-[13px] text-emerald-300">Study path complete.</div>}
       {gen && (
-        <Button variant={passed ? 'primary' : 'subtle'} className="px-4 py-2" onClick={() => openScenario(generatedId(1 + Math.floor(Math.random() * 999_999), gen.difficulty))}>
+        <Button variant={passed ? 'primary' : 'subtle'} className="px-4 py-2" onClick={() => openScenario(randomChallengeId(1 + Math.floor(Math.random() * 999_999), gen.difficulty))}>
           <Dices size={15} /> New {DIFFICULTY_LABEL[gen.difficulty]} challenge
         </Button>
       )}

@@ -1,13 +1,17 @@
-import { BellRing, CheckCircle2, Dices, FlaskConical, GraduationCap, Lock, Microscope, Play, RotateCcw, Shuffle, Star } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { BellRing, BookOpen, Boxes, Brain, CircleDollarSign, CheckCircle2, ClipboardList, Dices, GraduationCap, Lock, Microscope, Play, RotateCcw, Shuffle, Sparkles, Star } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { LABS } from '../../labs';
 import { DRILLS } from '../../oncall/drills';
 import { SHIFTS } from '../../oncall/shifts';
 import { hasDraft, store } from '../../persistence/storage';
 import { getScenario, SCENARIOS, STUDY_PATH } from '../../scenarios';
-import { DIFFICULTIES, DIFFICULTY_LABEL, generatedId, generateScenario, parseGeneratedId, type Difficulty } from '../../scenarios/generator';
+import { COST_CHALLENGES } from '../../scenarios/costChallenges';
+import { DIFFICULTIES, DIFFICULTY_LABEL, parseGeneratedId, randomChallengeId, type Difficulty } from '../../scenarios/generator';
 import { TIER_LABEL, type Tier } from '../../scenarios/schema';
 import { useGame } from '../../state/gameStore';
+import { useHelp } from '../../state/helpStore';
+import { useDueConcepts, useReview } from '../../state/reviewStore';
+import { ConceptReview } from '../learn/ConceptReview';
 import { budgetSaved, rankFor, RANKS, totalPoints, useProgress, type ScenarioProgress } from '../../state/progressStore';
 import { Button, Card, cx, fmtPct, fmtRps, fmtUsd, NumberField, Pill } from '../common';
 import { downloadSaveData } from '../ErrorBoundary';
@@ -30,7 +34,7 @@ function pathState(scenarios: Record<string, ScenarioProgress>) {
 const ALL_CONCEPTS = Array.from(new Set([...SCENARIOS.flatMap((s) => s.concepts), ...LABS.flatMap((l) => l.concepts), ...SHIFTS.flatMap((s) => s.concepts), ...DRILLS.flatMap((d) => d.concepts)]));
 
 export function Home() {
-  const { openScenario, openSandbox, openLab, openOnCall, restartScenario } = useGame.getState();
+  const { openScenario, openLab, openOnCall, restartScenario } = useGame.getState();
   const progress = useProgress();
   const points = totalPoints(progress);
   const { rank, next, progress: rankProgress } = rankFor(points);
@@ -40,25 +44,27 @@ export function Home() {
   const path = pathState(progress.scenarios);
   const current = getScenario(path.current.id)!;
   const saved = budgetSaved(progress.scenarios, budgetOf);
+  const [reviewing, setReviewing] = useState(false);
+  const syncReview = useReview((s) => s.sync);
+  useEffect(() => syncReview(), [syncReview, progress.concepts]);
+  const due = useDueConcepts().length;
+  if (reviewing) return <ConceptReview onExit={() => setReviewing(false)} />;
   return (
-    <div className="mx-auto max-w-6xl px-6 py-8">
-      <div className="mb-8 grid grid-cols-[1.4fr_1fr] gap-6">
+    <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+      <div className="mb-8 grid grid-cols-1 gap-6 lg:grid-cols-[1.4fr_1fr]">
         <div>
-          <h1 className="mb-2 text-4xl font-bold tracking-tight">
+          <h1 className="mb-2 text-3xl sm:text-4xl font-bold tracking-tight">
             Design it. Run it. <span className="text-sky-400">Break it.</span> Fix it.
           </h1>
           <p className="max-w-2xl text-[15px] leading-relaxed text-ink-300">
-            A flight simulator for system design. Pick a scenario, ask the right questions, estimate the scale, build an architecture from real components, then push real traffic through it and survive a production incident. The engine is a deterministic queueing simulation, so every failure has a cause you can find.
+            A flight simulator for system design. Build a backend from real parts (servers, databases, caches, queues), send real traffic through it, and watch what slows down, what breaks and what it costs. No experience needed: the first levels teach you step by step.
           </p>
-          <div className="mt-5 flex flex-wrap gap-2">
+          <div className="mt-5 flex flex-wrap items-center gap-3">
             <Button variant="primary" className="whitespace-nowrap px-4 py-2" onClick={() => openScenario(current.id)}>
               <Play size={15} /> {path.current.p ? 'Continue' : 'Start'} level {path.current.level}: {current.title}
             </Button>
-            <Button className="px-4 py-2" onClick={() => setMode('random')}>
-              <Dices size={15} /> Random challenge
-            </Button>
-            <Button className="px-4 py-2" onClick={openSandbox}>
-              <FlaskConical size={15} /> Open sandbox
+            <Button variant="ghost" className="px-3 py-2" onClick={() => useHelp.getState().openGuide('start')}>
+              <BookOpen size={15} className="text-sky-400" /> Read the guide
             </Button>
           </div>
         </div>
@@ -69,7 +75,7 @@ export function Home() {
             <div className="h-2 rounded bg-sky-400" style={{ width: `${rankProgress * 100}%` }} />
           </div>
           <div className="mb-3 text-[12px] text-ink-400">{next ? `${points} / ${next.points} pts to ${next.name}` : 'Top rank reached'}</div>
-          <div className="grid grid-cols-4 gap-2 text-[12px]">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 text-[12px]">
             <MiniStat k="Systems designed" v={progress.stats.systemsDesigned} />
             <MiniStat k="Incidents solved" v={progress.stats.incidentsSolved} />
             <MiniStat k="Max RPS survived" v={progress.stats.maxRps ? fmtRps(progress.stats.maxRps) : '—'} />
@@ -87,8 +93,18 @@ export function Home() {
               ))}
             </div>
           </details>
+          {progress.concepts.length > 0 && (
+            <button onClick={() => setReviewing(true)} className="mt-3 flex w-full items-center justify-between rounded-md border border-ink-700 px-3 py-2 text-left text-[12.5px] hover:border-ink-500">
+              <span className="flex items-center gap-1.5 text-ink-200">
+                <Brain size={14} className="text-sky-400" /> Concept review
+              </span>
+              <span className={due > 0 ? 'text-sky-300' : 'text-ink-400'}>{due > 0 ? `${due} due →` : 'all caught up'}</span>
+            </button>
+          )}
         </Card>
       </div>
+
+      {!Object.values(progress.scenarios).some((p) => p.passed) && <HowItWorks />}
 
       <div className="mb-4 flex gap-1 rounded-lg border border-ink-700 bg-ink-900 p-1" role="tablist">
         {(
@@ -114,6 +130,8 @@ export function Home() {
       </div>
       {mode === 'path' ? <StudyPath onOpen={openScenario} /> : <RandomChallenge onOpen={openScenario} />}
 
+      <KeepPractising due={due} earned={progress.concepts.length} onReview={() => setReviewing(true)} onOpen={openScenario} />
+
       <h2 className="mb-1 mt-10 text-[15px] font-semibold text-ink-100">All scenarios</h2>
       <p className="mb-4 text-[13px] text-ink-400">Free choice, in any order. Each one is a full interview: clarify, estimate, design, survive the incident, review.</p>
       {tiers.map((tier) => {
@@ -124,7 +142,7 @@ export function Home() {
             <h2 className="mb-3 text-[13px] font-semibold uppercase tracking-wider text-ink-300">
               Tier {tier} · {TIER_LABEL[tier]}
             </h2>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {list.map((s) => {
                 const p = progress.scenarios[s.id];
                 return (
@@ -168,7 +186,7 @@ export function Home() {
         <p className="mb-3 text-[13px] text-ink-400">
           You do not design these systems, you inherit them while they are running. Get paged, find the cause, mitigate with the runbook or live changes, and keep the SLO. Or ship a release and decide when to promote or roll back.
         </p>
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {[...SHIFTS.map((x) => ({ kind: 'shift' as const, x })), ...DRILLS.map((x) => ({ kind: 'drill' as const, x }))].map(({ kind, x }) => {
             const p = progress.oncall[`${kind}:${x.id}`];
             return (
@@ -200,7 +218,7 @@ export function Home() {
           <Microscope size={14} /> Distributed systems labs
         </h2>
         <p className="mb-3 text-[13px] text-ink-400">Small, step-by-step simulations of one mechanism each. Provoke the failure, then fix it.</p>
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {LABS.map((l) => {
             const done = progress.labs[l.id]?.length ?? 0;
             const all = done === l.challenges.length;
@@ -291,7 +309,7 @@ function StudyPath({ onOpen }: { onOpen: (id: string) => void }) {
       {groups.map((g) => (
         <div key={g.label} className="mb-5">
           <h3 className="mb-2 text-[12px] font-semibold uppercase tracking-wider text-ink-300">{g.label}</h3>
-          <div className="grid grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {g.levels.map((l) => {
               const s = getScenario(l.id)!;
               const isCurrent = l.id === current.id;
@@ -342,7 +360,8 @@ const DIFFICULTY_INFO: Record<Difficulty, string> = {
 function RandomChallenge({ onOpen }: { onOpen: (id: string) => void }) {
   const [seed, setSeed] = useState(1);
   const [difficulty, setDifficulty] = useState<Difficulty>('medium');
-  const s = useMemo(() => generateScenario(seed, difficulty), [seed, difficulty]);
+  const id = useMemo(() => randomChallengeId(seed, difficulty), [seed, difficulty]);
+  const s = useMemo(() => getScenario(id)!, [id]);
   const scenarios = useProgress((st) => st.scenarios);
   const p = scenarios[s.id];
   const record = useMemo(() => {
@@ -359,7 +378,7 @@ function RandomChallenge({ onOpen }: { onOpen: (id: string) => void }) {
   const req = s.requirements;
   return (
     <section>
-      <div className="mb-3 grid grid-cols-4 gap-2">
+      <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
         {DIFFICULTIES.map((d) => (
           <button
             key={d}
@@ -410,10 +429,96 @@ function RandomChallenge({ onOpen }: { onOpen: (id: string) => void }) {
           </p>
           <p className="text-[11.5px] text-ink-500">Same seed and difficulty, same challenge: share “{DIFFICULTY_LABEL[difficulty]} #{seed}” with a friend and compare designs and budgets.</p>
         </div>
-        <Button variant="primary" className="px-4 py-2" onClick={() => onOpen(generatedId(seed, difficulty))}>
+        <Button variant="primary" className="px-4 py-2" onClick={() => onOpen(id)}>
           <Play size={15} /> {p ? 'Continue' : 'Start'}
         </Button>
       </Card>
+    </section>
+  );
+}
+
+const HOW: { icon: React.ReactNode; title: string; body: string }[] = [
+  { icon: <ClipboardList size={18} />, title: 'Read the brief', body: 'What to build, how much traffic, how fast and for how much money.' },
+  { icon: <Boxes size={18} />, title: 'Build it', body: 'Drag servers, databases and caches onto a canvas and connect them.' },
+  { icon: <Play size={18} />, title: 'Run real traffic', body: 'Watch each part get busy. Then something breaks on purpose.' },
+  { icon: <Sparkles size={18} />, title: 'Learn from the review', body: 'See what failed and why, plus the solution and other ways to build it.' },
+];
+
+/** First-visit orientation: the loop in four steps, and where to learn the basics. */
+function HowItWorks() {
+  return (
+    <section className="mb-8" aria-labelledby="how-title">
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <h2 id="how-title" className="text-[15px] font-semibold text-ink-100">
+          How it works
+        </h2>
+        <button onClick={() => useHelp.getState().openGuide('basics')} className="text-[13px] text-sky-300 hover:underline">
+          New to system design? Read the basics (5 min) →
+        </button>
+      </div>
+      <ol className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {HOW.map((h, i) => (
+          <li key={h.title} className="rounded-xl border border-ink-700 bg-ink-900 p-4">
+            <div className="mb-2 flex items-center gap-2 text-sky-300">
+              {h.icon}
+              <span className="font-mono text-[11px] text-ink-400">{i + 1}</span>
+            </div>
+            <div className="mb-1 text-[14px] font-semibold text-ink-100">{h.title}</div>
+            <p className="text-[12.5px] leading-snug text-ink-400">{h.body}</p>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+/** Practice beyond the levels: concept review (spaced repetition) and cost-cutting challenges. */
+function KeepPractising({ due, earned, onReview, onOpen }: { due: number; earned: number; onReview: () => void; onOpen: (id: string) => void }) {
+  const scenarios = useProgress((s) => s.scenarios);
+  if (earned === 0 && COST_CHALLENGES.length === 0) return null;
+  return (
+    <section className="mt-10" aria-labelledby="practise-title">
+      <h2 id="practise-title" className="mb-1 text-[15px] font-semibold text-ink-100">
+        Keep practising
+      </h2>
+      <p className="mb-4 text-[13px] text-ink-400">Short sessions that keep what you learned, and challenges that sharpen one skill.</p>
+      <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-[1fr_2fr]">
+        <Card className="flex flex-col p-4">
+          <div className="mb-1 flex items-center gap-2 text-[15px] font-semibold text-ink-100">
+            <Brain size={16} className="text-sky-400" /> Concept review
+          </div>
+          <p className="mb-3 text-[12.5px] leading-snug text-ink-400">
+            {earned === 0 ? 'Pass a level to earn concepts. Each one comes back as a short question a day, then a few days, then weeks later.' : `${earned} concepts earned. A few questions a day keep them fresh.`}
+          </p>
+          <Button className="self-start px-3 py-1.5" disabled={earned === 0} onClick={onReview}>
+            {due > 0 ? `Review ${due} due` : 'Practise'}
+          </Button>
+        </Card>
+        {COST_CHALLENGES.length > 0 && (
+          <Card className="p-4">
+            <div className="mb-1 flex items-center gap-2 text-[15px] font-semibold text-ink-100">
+              <CircleDollarSign size={16} className="text-emerald-300" /> Cut the bill
+            </div>
+            <p className="mb-3 text-[12.5px] leading-snug text-ink-400">You start from a design that works but costs too much. Cut it under the budget without breaking the brief.</p>
+            <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {COST_CHALLENGES.map((c) => {
+                const p = scenarios[c.id];
+                return (
+                  <li key={c.id}>
+                    <button onClick={() => onOpen(c.id)} className="h-full w-full rounded-lg border border-ink-700 bg-ink-900 p-3 text-left hover:border-ink-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-[13.5px] font-medium text-ink-100">{c.title}</span>
+                        {p?.passed && <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-emerald-300" aria-label="Passed" />}
+                      </div>
+                      <p className="mt-0.5 text-[12px] leading-snug text-ink-400">{c.tagline}</p>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </Card>
+        )}
+      </div>
     </section>
   );
 }

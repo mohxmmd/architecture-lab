@@ -28,7 +28,7 @@ export const chat: Scenario = {
       { id: 'push', q: 'Is polling acceptable, or must messages be pushed?', quality: 'critical', answer: 'Messages should feel instant. Polling every 2s would mean ~1M req/s of mostly empty polls.' },
       { id: 'ordering', q: 'Do messages need to be ordered?', quality: 'useful', answer: 'Yes, within a conversation.' },
       { id: 'history', q: 'How long is history kept?', quality: 'useful', answer: 'Forever; loaded when a chat is opened.' },
-      { id: 'budget', q: 'Budget?', quality: 'useful', answer: '$15,000/month.' },
+      { id: 'budget', q: 'Budget?', quality: 'useful', answer: '$24,000/month, including ~30 TB of message history.' },
       { id: 'group', q: 'How big can groups get?', quality: 'useful', answer: 'Up to 256 members in this version.' },
       { id: 'stickers', q: 'Should we support animated stickers?', quality: 'irrelevant', answer: 'Product question.' },
       { id: 'font', q: 'Which font should the app use?', quality: 'irrelevant', answer: 'Not architecture.' },
@@ -51,17 +51,17 @@ export const chat: Scenario = {
   context: { clientRttMs: 40, workingSetGB: 40, storageGB: 30_000, concurrentConnections: CONNECTIONS },
   extraTraffic: pollingLoad,
   timeline: STANDARD_TIMELINE,
-  requirements: { availability: 0.999, p99Ms: 250, budget: 15000, maxAsyncDelaySec: 60 },
+  requirements: { availability: 0.999, p99Ms: 250, budget: 24000, maxAsyncDelaySec: 60 },
   starter: design([[['client', 'client', {}, 'Mobile apps']]], [], {}, ['client']),
   incident: {
     atSec: 70,
     durationSec: 30,
     failure: 'reconnect_storm',
     target: 'role:client',
-    params: { factor: 12 },
+    params: { factor: 30 },
     title: 'Connection errors after the edge network blipped',
     changes: [{ atSec: 68, text: 'Network: edge provider BGP flap (2s), all clients disconnected' }],
-    rootCause: 'Every client reconnected at the same moment. Connect/auth requests spiked ~12×, saturating the tier that handles the handshake.',
+    rootCause: 'Every client reconnected after the blip. Clients that retry on a fixed schedule reconnect in lockstep: connect/auth requests spike ~30×, saturating the tier that handles the handshake. Jittered backoff spreads the same reconnects out (~10×).',
     diagnosis: [
       { id: 'herd', text: 'A synchronized reconnect storm (thundering herd of connect/auth requests)', correct: true, feedback: 'Yes. Clients need jittered reconnect backoff, and the tier needs headroom.' },
       { id: 'msgs', text: 'Users are sending far more messages', correct: false, feedback: 'Sends are flat. Look at which request type spiked.' },
@@ -70,7 +70,7 @@ export const chat: Scenario = {
     ],
   },
   teaching: {
-    whatHappened: 'A brief network blip disconnected every client, and they all reconnected immediately. Auth and connect traffic jumped ~12× within seconds.',
+    whatHappened: 'A brief network blip disconnected every client, and they all reconnected. Clients without jitter came back in lockstep (~30× the normal connect rate); with jittered backoff the same reconnects arrived spread out (~10×).',
     why: 'Clients with fixed retry timing synchronize, so a 2-second blip becomes a thundering herd.',
     signals: ['Spike of connect/auth requests', 'Open-connection count dropping then surging', 'Errors only on connect paths'],
     fixes: [

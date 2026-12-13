@@ -1,5 +1,6 @@
 import type { ComponentDefinition, Flow } from '../engine/types';
 import { num, SIZE_COST, sizeField, standard, str } from './common';
+import { computePrice } from './pricing';
 
 const WRITES: Record<string, number> = { small: 4000, medium: 8000, large: 15000 };
 
@@ -36,7 +37,12 @@ export const coordination: ComponentDefinition = {
       events: ctx.runtime.mods.down ? ['QUORUM_LOST'] : [],
     };
   },
-  cost: (cfg) => [{ label: `Ensemble ×${num(cfg, 'nodes', 3)}`, usd: (SIZE_COST[str(cfg, 'size', 'medium')] ?? 70) * 1.2 * num(cfg, 'nodes', 3) }],
+  cost(cfg, u) {
+    const p = computePrice((SIZE_COST[str(cfg, 'size', 'medium')] ?? 70) * 1.2 * num(cfg, 'nodes', 3), u.pricingModel);
+    return [{ label: `Ensemble ×${num(cfg, 'nodes', 3)}${p.note}`, usd: p.usd }];
+  },
+  pricing:
+    'A 3- or 5-node etcd or ZooKeeper ensemble on small VMs, priced at 1.2× an app instance each (it needs fast disks for its write-ahead log).',
   tradeoffs: {
     pros: ['Linearizable writes via consensus (ZAB / Raft)', 'Locks with fencing tokens (zxid / revision)', 'Leader election, membership and watches'],
     cons: ['Low write throughput: not a database', 'More nodes = slower writes', 'Losing a majority stops all writes', 'Even ensemble sizes add cost without fault tolerance'],

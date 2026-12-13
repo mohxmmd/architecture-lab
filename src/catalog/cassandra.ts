@@ -1,5 +1,6 @@
 import type { ComponentDefinition, Config, Flow, ResourceUse } from '../engine/types';
-import { hotShardRho, hotShare, hottestFraction, num, standard, str } from './common';
+import { hotShardRho, hotShare, hottestFraction, MONTH_SEC, num, standard, str } from './common';
+import { CASSANDRA_ON_DEMAND_FACTOR, computePrice, CROSS_AZ_PER_GB, fmtTB } from './pricing';
 
 const WRITES_PER_NODE = 25_000;
 const READS_PER_NODE = 10_000;
@@ -101,7 +102,22 @@ export const cassandra: ComponentDefinition = {
       staleReads,
     };
   },
-  cost: (cfg) => [{ label: `Cassandra nodes ×${num(cfg, 'nodes', 1)} (local NVMe)`, usd: 450 * num(cfg, 'nodes', 1) }],
+  cost(cfg, u) {
+    const p = computePrice(450 * num(cfg, 'nodes', 1), u.pricingModel, CASSANDRA_ON_DEMAND_FACTOR);
+    const lines = [{ label: `Cassandra nodes ×${num(cfg, 'nodes', 1)} (local NVMe)${p.note}`, usd: p.usd }];
+    // Replicas live in other availability zones: each write crosses an AZ boundary once per extra copy (at most 2 with 3 AZs).
+    const crossings = Math.min(2, Math.max(0, num(cfg, 'replicationFactor', 1) - 1));
+    let kbps = 0;
+    for (const k in u.servedFlow) {
+      const t = u.types[k];
+      if (t && (t.cls === 'write' || t.cls === 'realtime' || t.cls === 'upload')) kbps += u.servedFlow[k] * t.reqKB;
+    }
+    const gb = (kbps * crossings * MONTH_SEC) / 1e6;
+    if (gb >= 1) lines.push({ label: `Cross-AZ replication (${fmtTB(gb)})`, usd: gb * CROSS_AZ_PER_GB });
+    return lines;
+  },
+  pricing:
+    'Self-managed on storage-optimized instances like i4i.2xlarge (8 vCPU, 64 GB RAM, 1.9 TB local NVMe): ~$0.69/hour (~$500/month) on demand, ~$450 with a commitment. Managed options: Amazon Keyspaces (per request), DataStax Astra, ScyllaDB Cloud.',
   tradeoffs: {
     pros: ['Writes scale linearly: add nodes', 'No primary: any node takes writes, no failover', 'Tunable consistency per query', 'Multi-datacenter replication built in'],
     cons: ['Query-first modeling: no joins, no ad-hoc queries', 'A bad partition key makes hot partitions', 'Reads cost more than writes (compaction)', 'Stale reads at ONE', 'Operationally heavy: repair, compaction, tombstones'],

@@ -1,6 +1,7 @@
 import type { ComponentDefinition } from '../engine/types';
 import { bool, num, SIZE_COST, sizeField, str } from './common';
 import { processCompute } from './compute';
+import { computePrice } from './pricing';
 
 export const worker: ComponentDefinition = {
   kind: 'worker',
@@ -44,13 +45,18 @@ export const worker: ComponentDefinition = {
   connectsTo: ['cache', 'db', 'storage', 'external', 'queue', 'compute', 'search', 'coord', 'idgen'],
   instances: (cfg) => num(cfg, 'instances', 1),
   process: (inflow, ctx) => processCompute(inflow, ctx, true),
-  cost: (cfg, u) => [{ label: `Workers ×${u.instances.toFixed(0)}`, usd: (SIZE_COST[str(cfg, 'size', 'medium')] ?? 70) * u.instances }],
+  cost(cfg, u) {
+    const p = computePrice((SIZE_COST[str(cfg, 'size', 'medium')] ?? 70) * u.instances, u.pricingModel);
+    return [{ label: `Workers ×${u.instances.toFixed(0)}${bool(cfg, 'autoscale') ? ' (avg, autoscaled)' : ''}${p.note}`, usd: p.usd }];
+  },
   learn: {
     why: 'Background work (sending emails, resizing images, writing votes) should not hold up user requests.',
     scaling: 'Add instances to drain a queue faster. Workers set the pace at which downstream systems are hit.',
     realWorld: 'Celery, Sidekiq, a Kubernetes Deployment consuming a queue, AWS Lambda triggered by SQS.',
     pairsWith: 'A queue as the source of jobs, and the database or services they write to.',
   },
+  pricing:
+    'Same instances as app servers: c7g.large / xlarge / 2xlarge on a 1-year Savings Plan ($35 / $70 / $140 a month). Workers have no internet egress. Spot instances cost up to ~70% less for interruptible batch work.',
   tradeoffs: {
     pros: ['Moves slow work off the request path', 'Scales independently of the API', 'Absorbs spikes via the queue'],
     cons: ['Adds delay (eventual processing)', 'Needs idempotency (at-least-once delivery)', 'Parallelism capped by partitions'],

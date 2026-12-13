@@ -17,7 +17,7 @@ export const ddos: Scenario = {
       { id: 'availability', q: 'What availability do real users need during the attack?', quality: 'critical', answer: '99% of real requests must succeed, even mid-attack.' },
       { id: 'fp', q: 'Is it OK to block some real users by mistake?', quality: 'useful', answer: 'A tiny share is acceptable; blocking real customers is the attacker\'s goal.' },
       { id: 'traffic', q: 'Normal traffic?', quality: 'useful', answer: '~5,000 requests/s at peak.' },
-      { id: 'budget', q: 'Budget?', quality: 'useful', answer: '$16,000/month (edge protection is billed per request).' },
+      { id: 'budget', q: 'Budget?', quality: 'useful', answer: '$22,000/month (edge protection is billed per request).' },
       { id: 'pay', q: 'Should we just pay the ransom?', quality: 'irrelevant', answer: 'No. And it would not stop the next attacker.' },
     ],
   },
@@ -35,7 +35,7 @@ export const ddos: Scenario = {
   avgRps: 2_000,
   context: { clientRttMs: 40, workingSetGB: 8, storageGB: 200, concurrentConnections: 0 },
   timeline: STANDARD_TIMELINE,
-  requirements: { availability: 0.99, p99Ms: 300, budget: 16000 },
+  requirements: { availability: 0.99, p99Ms: 300, budget: 22000 },
   starter: design([[['client', 'client', {}, 'Shoppers + botnet']]], [], {}, ['client']),
   incident: {
     atSec: 60,

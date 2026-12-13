@@ -35,7 +35,7 @@ export const rideSharing: Scenario = {
   ],
   peakRps: 250_000,
   avgRps: 110_000,
-  context: { clientRttMs: 50, workingSetGB: 20, storageGB: 60_000, concurrentConnections: 0 },
+  context: { clientRttMs: 50, workingSetGB: 20, storageGB: 60_000, dbStorageGB: 1000, concurrentConnections: 0 },
   timeline: STANDARD_TIMELINE,
   requirements: { availability: 0.999, p99Ms: 200, budget: 15000, maxAsyncDelaySec: 120 },
   starter: design([[['client', 'client', {}, 'Driver & rider apps']]], [], {}, ['client']),
@@ -44,11 +44,11 @@ export const rideSharing: Scenario = {
     durationSec: 50,
     failure: 'hot_key',
     target: 'role:cache|role:db',
-    params: { share: 0.4 },
+    params: { share: 0.5 },
     title: 'Matching errors around the stadium',
     changes: [{ atSec: 60, text: 'Events: stadium concert ends (60,000 attendees)' }],
     rootCause:
-      'Data was partitioned by city. When the concert ended, ~55% of all updates and queries targeted one city key, so one shard melted while the others sat idle. Adding shards does not help a single hot key.',
+      'Data was partitioned by city. When the concert ended, ~65% of all updates and queries targeted one city key, so one shard melted while the others sat idle. Adding shards does not help a single hot key.',
     diagnosis: [
       { id: 'hot', text: 'A hot partition: a coarse partition key (city) concentrates the event\'s load on one shard', correct: true, feedback: 'Yes. Partition by a fine-grained key (geohash cell) so a hotspot spreads across shards.' },
       { id: 'capacity', text: 'Total cluster capacity is too small', correct: false, feedback: 'Most shards are nearly idle; the problem is distribution, not total capacity.' },
@@ -78,7 +78,7 @@ export const rideSharing: Scenario = {
       [['lb', 'loadBalancer', { nodes: 2 }]],
       [['app', 'appServer', { instances: 48, dbPoolSize: 4 }]],
       [['cache', 'redis', { shards: 5, replicas: 1, memoryGB: 8, partitionKey: 'fine' }], ['kafka', 'kafka', { brokers: 3, partitions: 48, partitionKey: 'fine' }]],
-      [['workers', 'worker', { instances: 10, concurrency: 400 }], ['db', 'postgres', { partitionKey: 'fine' }]],
+      [['workers', 'worker', { instances: 10, concurrency: 400 }], ['db', 'postgres', { size: 'large', partitionKey: 'fine' }]],
       [['storage', 'objectStorage']],
     ],
     [

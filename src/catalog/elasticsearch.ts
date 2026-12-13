@@ -78,6 +78,8 @@ export const elasticsearch: ComponentDefinition = {
     };
   },
   cost: (cfg) => [{ label: `Elasticsearch ${num(cfg, 'dataNodes', 1)} × ${str(cfg, 'size', 'medium')}`, usd: (NODE_COST[str(cfg, 'size', 'medium')] ?? 360) * num(cfg, 'dataNodes', 1) }],
+  pricing:
+    '≈ Amazon OpenSearch Service r6g.large / xlarge / 2xlarge.search data nodes (~$0.17 to $0.67 per hour) plus EBS storage. Dedicated master nodes and UltraWarm storage are extra.',
   tradeoffs: {
     pros: ['Full-text search, relevance ranking, facets, typo tolerance', 'Read capacity scales with nodes and replicas', 'Aggregations for analytics-style queries'],
     cons: ['Not a source of truth: index a copy of the data', 'Indexing lag (refresh interval)', 'Dual writes from the app can diverge: index from a queue or CDC', 'Heap pressure, mapping explosions, slow reindexing'],

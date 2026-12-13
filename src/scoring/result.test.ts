@@ -26,7 +26,7 @@ describe('mission result', () => {
     expect(r.verdict).toMatch(/cheap does not count/);
   });
   test('an over-budget design is told by how much', () => {
-    const { r } = run('lesson-static-site', 'naiveSolution');
+    const { r } = run('video-streaming', 'naiveSolution');
     expect(r.saved).toBeLessThan(0);
     expect(r.verdict).toMatch(/^Over budget by \$/);
   });

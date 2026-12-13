@@ -1,5 +1,6 @@
 import type { ComponentDefinition, Flow } from '../engine/types';
 import { num, standard, str } from './common';
+import { computePrice } from './pricing';
 
 export const idGenerator: ComponentDefinition = {
   kind: 'idGenerator',
@@ -36,7 +37,12 @@ export const idGenerator: ComponentDefinition = {
     const st = standard(inflow, resources, ctx, { baseLatencyMs: ticket ? 3 : 0.3, parallelism: nodes * 4, maxQueueSec: 0.2 });
     return { served: st.served, dropped: st.dropped, backlog: st.backlog, forwards: [], latencyMs: st.latencyMs, resources, instances: nodes };
   },
-  cost: (cfg) => [{ label: `ID nodes ×${num(cfg, 'nodes', 1)}`, usd: (str(cfg, 'mode') === 'ticket' ? 120 : 35) * num(cfg, 'nodes', 1) }],
+  cost(cfg, u) {
+    const p = computePrice((str(cfg, 'mode') === 'ticket' ? 120 : 35) * num(cfg, 'nodes', 1), u.pricingModel);
+    return [{ label: `ID nodes ×${num(cfg, 'nodes', 1)}${p.note}`, usd: p.usd }];
+  },
+  pricing:
+    'A tiny service: Snowflake-style generators on small instances (~$35 each), or a ticket server backed by a database (~$120 per node).',
   tradeoffs: {
     pros: ['Unique 64-bit ids without a central bottleneck (Snowflake)', 'Roughly time-ordered: good index locality and pagination'],
     cons: ['Clock rollback can duplicate ids: refuse to issue until the clock catches up', 'Worker ids must be unique (often assigned via ZooKeeper)', 'Ticket servers are simple but a bottleneck and a SPOF', 'Ids leak creation time and volume'],

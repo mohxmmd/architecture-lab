@@ -7,13 +7,14 @@ import type { ComponentDefinition } from '../../engine/types';
 import { getScenario } from '../../scenarios';
 import { useDesign } from '../../state/designStore';
 import { useGame } from '../../state/gameStore';
-import { fmtUsd, ICONS } from '../common';
+import { cx, fmtUsd, ICONS } from '../common';
+import { useCoach } from './NextStep';
 import { DRAG_MIME } from './Canvas';
 
 const ORDER: ComponentDefinition['category'][] = ['Edge', 'Networking', 'Compute', 'Storage', 'Messaging', 'Coordination', 'External'];
 const BASE_COST: Record<string, number> = Object.fromEntries(COMPONENTS.map((c) => [c.kind, baseMonthlyCost(c)]));
 
-function LibraryItem({ c, onHover, placed }: { c: ComponentDefinition; onHover: (c: ComponentDefinition | null) => void; placed?: boolean }) {
+function LibraryItem({ c, onHover, placed, highlight }: { c: ComponentDefinition; onHover: (c: ComponentDefinition | null) => void; placed?: boolean; highlight?: boolean }) {
   const { screenToFlowPosition } = useReactFlow();
   const cloud = useDesign((s) => s.design.platform.cloud);
   const Icon = ICONS[c.icon] ?? ICONS.Server;
@@ -33,8 +34,18 @@ function LibraryItem({ c, onHover, placed }: { c: ComponentDefinition; onHover: 
       }}
       onMouseEnter={() => onHover(c)}
       onMouseLeave={() => onHover(null)}
-      className="mb-1 flex w-full cursor-grab items-center gap-2 rounded-lg border border-transparent px-2 py-1.5 text-left hover:border-ink-600 hover:bg-ink-800 active:cursor-grabbing"
+      className={cx(
+        'relative mb-1 flex w-full cursor-grab items-center gap-2 rounded-lg border px-2 py-1.5 text-left hover:bg-ink-800 active:cursor-grabbing',
+        highlight ? 'border-sky-400/70 bg-sky-500/10' : 'border-transparent hover:border-ink-600',
+      )}
+      aria-describedby={highlight ? 'lesson-drag-hint' : undefined}
     >
+      {highlight && (
+        <span className="absolute -right-1 -top-1 flex h-2.5 w-2.5" aria-hidden>
+          <span className="absolute inline-flex h-full w-full rounded-full bg-sky-400 opacity-70 motion-safe:animate-ping" />
+          <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-sky-400" />
+        </span>
+      )}
       <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md" style={{ background: `${c.color}22`, color: c.color }}>
         <Icon size={15} />
       </span>
@@ -59,6 +70,7 @@ export function Library({ allowExternal }: { allowExternal: boolean }) {
   const scenarioId = useGame((s) => (s.view === 'scenario' ? s.scenarioId : null));
   const kindsOnCanvas = useDesign((s) => s.design.nodes.map((n) => n.kind).join(','));
   const recommended = (scenarioId ? getScenario(scenarioId)?.guide?.components : undefined) ?? [];
+  const { lessonKinds } = useCoach();
   const q = query.trim().toLowerCase();
   const items = COMPONENTS.filter(
     (c) => c.role !== 'client' && (allowExternal || c.role !== 'external') && (!q || `${c.label} ${c.kind} ${c.category} ${c.description}`.toLowerCase().includes(q)),
@@ -74,11 +86,16 @@ export function Library({ allowExternal }: { allowExternal: boolean }) {
         </label>
       </div>
       <div className="flex-1 overflow-y-auto px-2 py-2">
+        {lessonKinds.length > 0 && !q && (
+          <p id="lesson-drag-hint" className="mb-2 px-1 text-[11.5px] leading-snug text-sky-200">
+            Drag the highlighted {lessonKinds.length === 1 ? 'component' : 'components'} onto the canvas.
+          </p>
+        )}
         {recommended.length > 0 && !q && (
           <div className="mb-3 rounded-lg border border-amber-400/30 bg-amber-400/5 p-1.5">
             <div className="px-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-amber-200">Recommended for this level</div>
             {recommended.map((kind) => (
-              <LibraryItem key={kind} c={getComponent(kind)} onHover={setHover} placed={kindsOnCanvas.split(',').includes(kind)} />
+              <LibraryItem key={kind} c={getComponent(kind)} onHover={setHover} placed={kindsOnCanvas.split(',').includes(kind)} highlight={lessonKinds.includes(kind)} />
             ))}
           </div>
         )}
@@ -89,7 +106,7 @@ export function Library({ allowExternal }: { allowExternal: boolean }) {
             <div key={cat} className="mb-3">
               <div className="px-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-ink-400">{cat}</div>
               {list.map((c) => (
-                <LibraryItem key={c.kind} c={c} onHover={setHover} />
+                <LibraryItem key={c.kind} c={c} onHover={setHover} highlight={!recommended.includes(c.kind) && lessonKinds.includes(c.kind)} />
               ))}
             </div>
           );

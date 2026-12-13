@@ -4,6 +4,7 @@ import { getScenario, STUDY_PATH } from '../../scenarios';
 import { TIER_LABEL, type Scenario } from '../../scenarios/schema';
 import { useGame } from '../../state/gameStore';
 import { Button, Card, fmtPct, fmtRps, fmtUsd, ICONS, Pill, SectionTitle } from '../common';
+import { InterviewToggle, TalkItThrough } from '../learn/Interview';
 
 export function BriefPhase() {
   const id = useGame((s) => s.scenarioId);
@@ -13,7 +14,8 @@ export function BriefPhase() {
   if (s.guide) return <LessonBrief s={s} />;
   return (
     <div className="mx-auto max-w-3xl px-6 py-12">
-      <div className="mb-2 flex gap-2">
+      <TalkItThrough phase="brief" />
+      <div className="mb-2 flex flex-wrap gap-2">
         <Pill tone="accent">Tier {s.tier} · {TIER_LABEL[s.tier]}</Pill>
         {s.concepts.slice(0, 4).map((c) => (
           <Pill key={c}>{c}</Pill>
@@ -29,6 +31,9 @@ export function BriefPhase() {
       <div className="mt-6 space-y-2 text-[14px] leading-relaxed text-ink-300">
         <p>That is all you get. Real requirements are hidden: you have to ask for them. You have {s.clarify.maxAsks} questions, so choose them well.</p>
         <p>Then you will estimate the scale, design the architecture, run real traffic through it and survive a production incident.</p>
+      </div>
+      <div className="mt-6">
+        <InterviewToggle />
       </div>
       <div className="mt-8 flex gap-2">
         <Button variant="primary" className="px-5 py-2 text-base" onClick={() => setPhase('clarify')}>
@@ -143,7 +148,7 @@ function LessonBrief({ s }: { s: Scenario }) {
           Design the stack <ArrowRight size={16} />
         </Button>
         <Button variant="ghost" onClick={() => setPhase('clarify')}>
-          Interview mode: ask questions first
+          Ask clarifying questions first
         </Button>
       </div>
     </div>

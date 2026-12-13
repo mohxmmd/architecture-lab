@@ -1,0 +1,38 @@
+# Local development: `npm run db:up` starts only the database.
+# Full stack (production-like): `docker compose up --build` builds the app image and serves web + API on :8787.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: archlab
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-archlab-dev-password}
+      POSTGRES_DB: archlab
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U archlab -d archlab"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  app:
+    build: .
+    profiles: ["full"]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://archlab:${POSTGRES_PASSWORD:-archlab-dev-password}@db:5432/archlab
+      STATIC_DIR: /app/dist
+      # Plain HTTP on localhost. Behind HTTPS in production, remove this line so cookies are Secure.
+      COOKIE_SECURE: "false"
+    ports:
+      - "127.0.0.1:8787:8787"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:

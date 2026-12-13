@@ -25,6 +25,7 @@ import {
 import { useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { formatRps } from '../engine/traffic';
 import type { Health } from '../engine/types';
+import { useHelp } from '../state/helpStore';
 
 export const ICONS: Record<string, LucideIcon> = { Users, Globe, Split, ShieldCheck, Server, Cog, Zap, Database, ListOrdered, Archive, Plug, Signpost, Shield, MemoryStick, Layers, Table2, Search, Inbox, Crown, Hash, Sparkles };
 
@@ -92,11 +93,22 @@ export function UtilBar({ value, height = 6 }: { value: number; height?: number 
   );
 }
 
-export function Stat({ label, value, tone, sub }: { label: string; value: ReactNode; tone?: 'ok' | 'warn' | 'bad'; sub?: ReactNode }) {
+/** A labelled number. With `term`, the label explains itself on hover and opens that glossary entry on click. */
+export function Stat({ label, value, tone, sub, term, help }: { label: string; value: ReactNode; tone?: 'ok' | 'warn' | 'bad'; sub?: ReactNode; term?: string; help?: string }) {
   const color = tone === 'bad' ? 'text-red-300' : tone === 'warn' ? 'text-amber-300' : tone === 'ok' ? 'text-emerald-300' : 'text-ink-100';
   return (
     <div className="flex min-w-0 flex-col">
-      <span className="text-[10px] uppercase tracking-wider text-ink-400">{label}</span>
+      {term ? (
+        <button
+          onClick={() => useHelp.getState().openGuide('glossary', term)}
+          title={help}
+          className="self-start text-[10px] uppercase tracking-wider text-ink-400 underline decoration-ink-600 decoration-dotted underline-offset-2 hover:text-ink-200"
+        >
+          {label}
+        </button>
+      ) : (
+        <span className="text-[10px] uppercase tracking-wider text-ink-400">{label}</span>
+      )}
       <span className={cx('font-mono text-sm tabular-nums', color)}>{value}</span>
       {sub && <span className="text-[10px] text-ink-400">{sub}</span>}
     </div>

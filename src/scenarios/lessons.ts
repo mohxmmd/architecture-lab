@@ -87,7 +87,7 @@ export const staticSite: Scenario = {
       { id: 'traffic', q: 'How many visitors?', quality: 'critical', answer: 'Up to 3,000 file requests per second when a project trends.' },
       { id: 'where', q: 'Where are the visitors?', quality: 'critical', answer: 'Everywhere. The average visitor is ~120 ms away from any one data center.' },
       { id: 'sla', q: 'Latency and uptime targets?', quality: 'critical', answer: 'P99 under 150 ms for every region, 99.5% success.' },
-      { id: 'budget', q: 'Budget?', quality: 'useful', answer: '$700/month.' },
+      { id: 'budget', q: 'Budget?', quality: 'useful', answer: '$2,000/month (about 14 TB of downloads a month).' },
       { id: 'cms', q: 'Which CMS should we use?', quality: 'irrelevant', answer: 'Out of scope.' },
     ],
   },
@@ -100,7 +100,7 @@ export const staticSite: Scenario = {
   avgRps: 150,
   context: { clientRttMs: 120, workingSetGB: 1, storageGB: 2, concurrentConnections: 0 },
   timeline: STANDARD_TIMELINE,
-  requirements: { availability: 0.995, p99Ms: 150, budget: 700 },
+  requirements: { availability: 0.995, p99Ms: 150, budget: 2000 },
   starter,
   incident: {
     atSec: 70,
@@ -122,7 +122,7 @@ export const staticSite: Scenario = {
     why: 'A CDN keeps copies at edges a few milliseconds from users, so most requests never travel to the origin. Object storage holds the originals durably and cheaply, with no servers to run.',
     signals: ['P99 dominated by network distance, not by server load', 'CDN hit ratio: every hit saves a trip to the origin'],
     fixes: [
-      { fix: 'CDN in front of object storage', tradeoff: 'Fast and cheap; updated files take a while to reach every edge (cache invalidation).' },
+      { fix: 'CDN in front of object storage', tradeoff: 'Fast; updated files take a while to reach every edge (cache invalidation). At 14 TB/month CDN bandwidth costs about the same as bucket egress at list price ($0.085 vs $0.09/GB): the win is latency and origin protection, and CDN prices drop with volume.' },
       { fix: 'Serve files from app servers', tradeoff: 'Works, but pays for servers and egress and is still far from users.' },
     ],
     seniorView: 'Ask "does this request need code at all?" Bytes that never change belong on a CDN.',

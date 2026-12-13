@@ -126,6 +126,8 @@ export const dns: ComponentDefinition = {
     if (bool(cfg, 'secondaryProvider')) lines.push({ label: 'Secondary DNS provider', usd: 50 + queries });
     return lines;
   },
+  pricing:
+    'Amazon Route 53: $0.50 per hosted zone per month, $0.40 per million standard queries ($0.60 for latency-based routing), $0.50–0.75 per health check per month.',
   tradeoffs: {
     pros: ['Global entry point: send users to the right region', 'Health-checked failover between regions', 'Cheap and massively scaled'],
     cons: ['Failover is slow: detection plus TTL caching', 'Some resolvers ignore low TTLs', 'A DNS provider outage takes everything down unless you use two'],

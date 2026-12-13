@@ -121,11 +121,6 @@ export function Canvas() {
           style={{ width: 150, height: 96 }}
         />
       </ReactFlow>
-      {design.nodes.length <= 2 && (
-        <div className="pointer-events-none absolute left-1/2 top-6 -translate-x-1/2 rounded-lg border border-ink-600 bg-ink-850/90 px-4 py-2 text-center text-sm text-ink-300">
-          Drag components from the left onto the canvas, then drag from a node's right handle to another node to connect them.
-        </div>
-      )}
       {toast && (
         <div className="absolute bottom-16 left-1/2 max-w-lg -translate-x-1/2 rounded-lg border border-amber-500/40 bg-ink-850 px-4 py-2 text-sm text-amber-200 shadow-xl">{toast}</div>
       )}

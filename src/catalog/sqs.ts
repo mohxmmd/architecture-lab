@@ -106,6 +106,8 @@ export const sqs: ComponentDefinition = {
     realWorld: 'Amazon SQS, Google Pub/Sub, Azure Service Bus, RabbitMQ.',
     pairsWith: 'Workers that pull messages and do the work at a steady pace.',
   },
+  pricing:
+    'Amazon SQS: $0.40 per million requests (standard) or $0.50 (FIFO); the first million a month are free. Each message costs about three requests: send, receive and delete. Batching up to 10 messages per call cuts that by up to 10×.',
   tradeoffs: {
     pros: ['Nothing to operate; scales on its own', 'Competing consumers: add workers, get throughput', 'Visibility timeout + DLQ handle poison messages'],
     cons: ['No replay and one consumer per message (no fan-out to many groups)', 'Standard: no ordering, rare duplicates', 'FIFO: ordered but capped throughput', 'Per-request pricing at high volume'],

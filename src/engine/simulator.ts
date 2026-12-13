@@ -116,7 +116,9 @@ export class Simulator {
   private prevL: Record<string, Record<string, number>> = {};
   private prevSig: Record<string, Record<string, number>> = {};
   private sampleRing: number[][] = [];
-  private usage = new Map<string, { flow: Flow; fromRoles: Partial<Record<Role, Flow>> }>();
+  private usage = new Map<string, { flow: Flow; served: Flow; fromRoles: Partial<Record<Role, Flow>>; inst: number }>();
+  /** Seconds each `needsWorker` type has gone unprocessed by any worker. */
+  private unprocessedSec: Record<string, number> = {};
   private legitEma = 0;
   private cost = 0;
   private failureSeq = 0;
@@ -267,14 +269,14 @@ export class Simulator {
           const rt = this.runtime.get(node.id);
           // Users, DNS, CDN edges and third-party providers are global, not in one region.
           const global = ['client', 'dns', 'cdn', 'external'].includes(this.defById.get(node.id)?.role ?? '');
-          if (rt && !global && regionOf(node) === f.target) def.apply(rt.mods, f.params, { elapsed: t - f.startedAt, node, def: this.defById.get(node.id)!, types: this.typeList });
+          if (rt && !global && regionOf(node) === f.target) def.apply(rt.mods, f.params, { elapsed: t - f.startedAt, node, def: this.defById.get(node.id)!, types: this.typeList, outEdges: this.outEdges(node.id) });
         }
         continue;
       }
       const node = this.nodeById.get(f.target);
       const rt = this.runtime.get(f.target);
       if (!def || !node || !rt) continue;
-      def.apply(rt.mods, f.params, { elapsed: t - f.startedAt, node, def: this.defById.get(f.target)!, types: this.typeList });
+      def.apply(rt.mods, f.params, { elapsed: t - f.startedAt, node, def: this.defById.get(f.target)!, types: this.typeList, outEdges: this.outEdges(f.target) });
     }
 
     // 2. Client emission.
@@ -453,7 +455,10 @@ export class Simulator {
           const capped = (1 - pTo) * Math.min(cL, e.config.timeoutMs) + pTo * e.config.timeoutMs;
           let extraAttempts = 0;
           for (let a = 1; a <= r; a++) extraAttempts += Math.pow(1 - attempt, a);
-          const callLat = open ? 0.5 : capped * (1 + extraAttempts);
+          // A queue consumer that backs off re-queues the message and frees its thread; without backoff the
+          // thread retries back to back against the same slow dependency.
+          const requeues = this.roleOf(id) === 'worker' && e.config.backoff !== 'none';
+          const callLat = open ? 0.5 : capped * (1 + (requeues ? 0 : extraAttempts));
           if (f.mode === 'split') {
             const w = splitTotal > 0 ? f.rate / splitTotal : 0;
             hop.splits.push({ target: f.target, w, edge: e });
@@ -621,13 +626,26 @@ export class Simulator {
     }
     this.lastMetrics = nodeMetrics;
 
+    // Background work only a worker does (thumbnails): with nothing processing it, it never happens.
+    for (const ty of this.typeList) {
+      if (!ty.needsWorker) continue;
+      const emitted = clientFlow[ty.id] ?? 0;
+      let processed = 0;
+      for (const id of this.order) if (this.roleOf(id) === 'worker') processed += results.get(id)!.served[ty.id] ?? 0;
+      this.unprocessedSec[ty.id] = emitted > 0 && processed < emitted * 0.01 ? (this.unprocessedSec[ty.id] ?? 0) + DT : 0;
+      if (this.unprocessedSec[ty.id] >= 10) asyncDelay = Math.max(asyncDelay, 3600);
+    }
+
     // 8. Usage EMA → cost.
     const alpha = this.tick === 0 ? 1 : 0.03;
     for (const id of this.order) {
-      const u = this.usage.get(id) ?? { flow: {}, fromRoles: {} };
+      const u = this.usage.get(id) ?? { flow: {}, served: {}, fromRoles: {}, inst: this.runtime.get(id)!.instances };
+      u.inst = u.inst * (1 - alpha) + this.runtime.get(id)!.instances * alpha;
       const d = demands.get(id)!;
       const keys = new Set([...Object.keys(u.flow), ...Object.keys(d)]);
       for (const k of keys) u.flow[k] = (u.flow[k] ?? 0) * (1 - alpha) + (d[k] ?? 0) * alpha;
+      const sv = results.get(id)!.served;
+      for (const k of new Set([...Object.keys(u.served), ...Object.keys(sv)])) u.served[k] = (u.served[k] ?? 0) * (1 - alpha) + (sv[k] ?? 0) * alpha;
       const fr = fromRoles.get(id) ?? {};
       for (const role of new Set([...Object.keys(u.fromRoles), ...Object.keys(fr)]) as Set<Role>) {
         const cur = (u.fromRoles[role] ??= {});
@@ -673,9 +691,11 @@ export class Simulator {
     const out: { nodeId: string; label: string; lines: CostLine[] }[] = [];
     for (const n of this.design.nodes) {
       const def = this.defById.get(n.id)!;
-      const u = this.usage.get(n.id) ?? { flow: {}, fromRoles: {} };
+      const u = this.usage.get(n.id) ?? { flow: {}, served: {}, fromRoles: {}, inst: 0 };
       const flow: Flow = {};
       for (const k in u.flow) flow[k] = u.flow[k] * scale;
+      const servedFlow: Flow = {};
+      for (const k in u.served) servedFlow[k] = u.served[k] * scale;
       const fromRoles: Partial<Record<Role, Flow>> = {};
       for (const r in u.fromRoles) {
         const src = u.fromRoles[r as Role]!;
@@ -684,12 +704,21 @@ export class Simulator {
         fromRoles[r as Role] = f;
       }
       const rt = this.runtime.get(n.id);
+      const min = Math.max(1, def.instances(n.config));
+      let instances = Math.max(min, rt?.instances ?? 1);
+      if (n.config.autoscale === true) {
+        // An autoscaled pool runs what the load needs: the run's instance count scaled to average traffic.
+        const max = Math.max(min, typeof n.config.maxInstances === 'number' ? n.config.maxInstances : min);
+        instances = Math.min(max, Math.max(min, Math.ceil((u.inst || min) * scale)));
+      }
       const lines = def.cost(n.config, {
         avgFlow: flow,
+        servedFlow,
         fromRoles,
         types: this.types,
         scenario: this.scenario,
-        instances: Math.max(def.instances(n.config), rt?.instances ?? 1),
+        instances,
+        pricingModel: this.design.platform.pricingModel ?? 'committed',
       });
       const factor = cloudCostFactor(this.design.platform.cloud, n.kind);
       if (lines.length) out.push({ nodeId: n.id, label: n.label ?? def.label, lines: factor === 1 ? lines : lines.map((l) => ({ ...l, usd: l.usd * factor })) });
@@ -706,6 +735,10 @@ export class Simulator {
   }
 
   // ---------- Internals ----------
+
+  private outEdges(id: string): EdgeSpec[] {
+    return (this.outMap.get(id) ?? []).map((nb) => nb.edge);
+  }
 
   private roleOf(id: string): Role {
     return this.defById.get(id)?.role ?? 'compute';

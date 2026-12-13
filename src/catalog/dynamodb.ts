@@ -1,5 +1,6 @@
 import type { ComponentDefinition, Flow, RequestType, ResourceUse } from '../engine/types';
 import { bool, hotShare, MONTH_SEC, num, standard, str } from './common';
+import { DYNAMO_READ_PER_M, DYNAMO_STORAGE_PER_GB, DYNAMO_WRITE_PER_M, fmtTB } from './pricing';
 
 /** Per-partition hard limits: one key can never exceed these. */
 const PARTITION_RCU = 3000;
@@ -100,9 +101,11 @@ export const dynamodb: ComponentDefinition = {
     };
   },
   cost(cfg, u) {
-    const { rcu, wcu } = units(u.avgFlow, u.types, bool(cfg, 'consistentReads'));
+    // DynamoDB does not bill throttled requests, so only served traffic counts.
+    const { rcu, wcu } = units(u.servedFlow, u.types, bool(cfg, 'consistentReads'));
     const regions = bool(cfg, 'globalTable') ? 2 : 1;
-    const storage = { label: `Storage${regions > 1 ? ' (2 regions)' : ''}`, usd: u.scenario.storageGB * 0.25 * regions };
+    const gb = u.scenario.dbStorageGB ?? u.scenario.storageGB;
+    const storage = { label: `Storage ${fmtTB(gb)}${regions > 1 ? ' × 2 regions' : ''}`, usd: gb * DYNAMO_STORAGE_PER_GB * regions };
     if (str(cfg, 'mode') === 'provisioned') {
       return [
         { label: `Provisioned ${num(cfg, 'wcu', 0)} WCU`, usd: num(cfg, 'wcu', 0) * 0.00065 * 730 },
@@ -111,11 +114,13 @@ export const dynamodb: ComponentDefinition = {
       ];
     }
     return [
-      { label: `On-demand writes${regions > 1 ? ' (replicated)' : ''}`, usd: ((wcu * MONTH_SEC) / 1e6) * 1.25 * regions },
-      { label: 'On-demand reads', usd: ((rcu * MONTH_SEC) / 1e6) * 0.25 },
+      { label: `On-demand writes${regions > 1 ? ' (replicated)' : ''}`, usd: ((wcu * MONTH_SEC) / 1e6) * DYNAMO_WRITE_PER_M * regions },
+      { label: 'On-demand reads', usd: ((rcu * MONTH_SEC) / 1e6) * DYNAMO_READ_PER_M },
       storage,
     ];
   },
+  pricing:
+    'On-demand: $0.625 per million write request units and $0.125 per million read request units (since the November 2024 price cut), $0.25/GB-month storage. Provisioned: $0.00065 per WCU-hour and $0.00013 per RCU-hour, cheaper for steady load. Global tables bill replicated writes in each region.',
   tradeoffs: {
     pros: ['No servers, no failover, no patching', 'Consistent single-digit ms latency', 'Scales by partitioning automatically', 'Global tables for multi-region'],
     cons: ['One partition key is capped (1K writes/s, 3K reads/s)', 'Per-request pricing gets expensive at sustained high volume', 'Access patterns must be designed up front (no joins)', 'On-demand has a default quota; provisioned throttles'],

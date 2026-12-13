@@ -1,10 +1,12 @@
-import type { ComponentDefinition, Modifiers, NodeSpec, RequestType, Role } from './types';
+import type { ComponentDefinition, EdgeSpec, Modifiers, NodeSpec, RequestType, Role } from './types';
 
 export interface FailureContext {
   elapsed: number;
   node: NodeSpec;
   def: ComponentDefinition;
   types: RequestType[];
+  /** The target node's outgoing edges (e.g. a client's reconnect policy). */
+  outEdges: EdgeSpec[];
 }
 
 export interface FailureParam {
@@ -124,8 +126,10 @@ export const FAILURES: Record<string, FailureDef> = {
           return;
         default: {
           const inst = def.instances(node.config);
-          if (inst >= 2 && def.role !== 'external') mods.capacityMult *= 1 - 1 / inst;
-          else mods.down = true;
+          if (inst >= 2 && def.role !== 'external') {
+            mods.capacityMult *= 1 - 1 / inst;
+            mods.deadShare = Math.max(mods.deadShare, 1 / inst);
+          } else mods.down = true;
         }
       }
     },
@@ -249,12 +253,16 @@ export const FAILURES: Record<string, FailureDef> = {
   reconnect_storm: {
     kind: 'reconnect_storm',
     label: 'Reconnect storm',
-    description: 'Every client reconnects at once (deploy, network blip).',
+    description: 'Every client reconnects at once (deploy, network blip). Clients with jittered backoff spread the herd out.',
     roles: ['client'],
-    params: [{ key: 'factor', label: 'Connect requests ×', default: 30, min: 2, max: 500 }],
+    params: [{ key: 'factor', label: 'Connect requests × (synchronized)', default: 30, min: 2, max: 500 }],
     defaultDurationSec: 30,
-    apply(mods, p, { types }) {
-      multTypes(mods, types, (t) => t.id === 'connect', n(p, 'factor', 30));
+    apply(mods, p, { types, outEdges }) {
+      // Clients that retry on a fixed schedule (no jitter) reconnect in lockstep. Jittered backoff spreads the
+      // same reconnects over several times the window, so the peak connect rate is about a third.
+      const jittered = outEdges.length > 0 && outEdges.every((e) => e.config.backoff === 'exponential_jitter');
+      const factor = n(p, 'factor', 30);
+      multTypes(mods, types, (t) => t.id === 'connect', jittered ? 1 + (factor - 1) / 3 : factor);
     },
   },
   bad_deploy: {

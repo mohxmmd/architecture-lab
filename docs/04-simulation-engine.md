@@ -63,6 +63,15 @@ request tracing**. ADR-0002 explains why the engine does not simulate each reque
   - The **retry budget** caps extra flow at a share of the base flow.
 - **Circuit breaker:** closed → open when the 1s-average `e > 50%`. While open, calls fail fast (no load sent downstream) for 5s. Half-open lets 10% through. It closes again when `e < 20%`.
 - **Retry storms emerge:** a slow child → timeouts → retries → more load → slower child → more retries.
+- **Queue consumers and backoff:** a worker whose edge backs off re-queues the failed message and frees its
+  thread; without backoff the thread retries back to back, so its effective call time is `timeout × attempts`
+  and the pool drains the queue more slowly. Bounded worker concurrency also caps how hard workers can hit a
+  degraded provider, which is why the queued design survives a slow provider and the synchronous one does not.
+- **Health checks:** when one instance of a multi-instance node dies (`node_down`), the node sets
+  `mods.deadShare = 1/instances`. A load balancer with health checks off keeps sending that share to the dead
+  instance, and those requests fail (502s in the logs). With health checks on, it routes around it.
+- **Background work:** a request type with `needsWorker` (photo thumbnails) is only complete once a worker
+  serves it. If no worker processes it for 10 s, the async delay is reported as 3,600 s ("never").
 - **Idempotency:** retries that follow a timeout are tagged. They reach a node with `sideEffect` handling, such as a payment provider, and are counted as **duplicate side effects**, unless an upstream node has idempotency keys enabled together with a key store (Redis or Postgres neighbor). That node then answers retries from the store.
 
 ## Health
@@ -99,6 +108,19 @@ request tracing**. ADR-0002 explains why the engine does not simulate each reque
 ## Cloud catalogs (`engine/clouds.ts`, `catalog/clouds.ts`)
 `platform.cloud` selects indicative per-kind price factors in `costBreakdown()` and product
 names in the UI. Capacity and behavior do not change.
+
+## Cost
+- Usage-based lines use an EMA of each node's traffic (offered flow, and `servedFlow` for services that do
+  not bill rejected requests, like DynamoDB), scaled to the scenario's average rps.
+- **Autoscaled nodes** bill their average instance count scaled to average traffic, clamped to
+  `[instances, maxInstances]`, not the configured minimum or the peak.
+- `platform.pricingModel` (`committed` default, or `onDemand`) reaches cost functions as
+  `UsageContext.pricingModel`: always-on EC2 compute (app servers, workers, coordination, ID generators,
+  Cassandra) costs more on demand; managed services are already on-demand list prices.
+- **Storage:** object storage bills `context.storageGB`; databases bill `context.dbStorageGB ?? storageGB`
+  (Postgres per copy on gp3, DynamoDB per region). Scenarios whose `storageGB` is mostly files set `dbStorageGB`.
+- `evaluate()` reads the bill in steady state, just before the incident, so an outage or failover at the
+  end of the run does not skew usage lines.
 
 ## Kubernetes runtime
 App servers and workers can set `runtime: 'k8s'`:

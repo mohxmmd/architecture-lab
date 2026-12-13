@@ -3,6 +3,7 @@ import { getScenario } from '../../scenarios';
 import { estimateScore } from '../../scoring/interview';
 import { useGame } from '../../state/gameStore';
 import { Button, Card, cx, fmtNum, Pill } from '../common';
+import { TalkItThrough } from '../learn/Interview';
 
 export function EstimatePhase() {
   const id = useGame((s) => s.scenarioId);
@@ -14,6 +15,7 @@ export function EstimatePhase() {
   const result = estimateScore(s, estimates);
   return (
     <div className="mx-auto max-w-4xl px-6 py-8">
+      <TalkItThrough phase="estimate" />
       <h2 className="mb-1 flex items-center gap-2 text-2xl font-bold">
         <Calculator size={22} /> Back-of-the-envelope estimation
       </h2>

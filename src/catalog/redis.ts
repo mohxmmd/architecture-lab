@@ -1,5 +1,6 @@
 import type { ComponentDefinition, Flow, PeekView, RequestType, ResourceUse } from '../engine/types';
 import { bool, hotShardRho, hotShare, hottestFraction, num, standard, str } from './common';
+import { REDIS_PER_GB } from './pricing';
 
 const OPS_PER_SHARD = 100_000;
 const READ_OPS_PER_REPLICA = 80_000;
@@ -104,7 +105,7 @@ export const redis: ComponentDefinition = {
   cost: (cfg) => [
     {
       label: `Redis ${num(cfg, 'shards', 1)}×(1+${num(cfg, 'replicas', 0)}) × ${num(cfg, 'memoryGB', 8)}GB`,
-      usd: num(cfg, 'memoryGB', 8) * 22 * num(cfg, 'shards', 1) * (1 + num(cfg, 'replicas', 0)),
+      usd: num(cfg, 'memoryGB', 8) * REDIS_PER_GB * num(cfg, 'shards', 1) * (1 + num(cfg, 'replicas', 0)),
     },
   ],
   learn: {
@@ -113,6 +114,8 @@ export const redis: ComponentDefinition = {
     realWorld: 'Redis or Memcached, managed as ElastiCache, Memorystore or Azure Cache.',
     pairsWith: 'A database behind it as the source of truth (cache-aside: read the cache, fall back to the DB on a miss).',
   },
+  pricing:
+    'Amazon ElastiCache for Redis OSS / Valkey on r7g nodes: cache.r7g.large holds 13 GB for $0.219/hour (~$160/month), about $12–13 per GB. Every replica is a full copy. Valkey nodes are ~20% cheaper; ElastiCache Serverless bills per GB-hour (~$90/GB-month for Redis OSS) and suits spiky, small caches.',
   tradeoffs: {
     pros: ['Sub-millisecond reads', 'Absorbs most read traffic', 'Counters, pub/sub, geo, locks'],
     cons: ['Memory is expensive', 'One hot key = one hot shard', 'Cache invalidation and stampedes', 'Without replicas a node loss empties the cache'],

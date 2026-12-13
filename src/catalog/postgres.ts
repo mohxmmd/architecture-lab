@@ -1,5 +1,6 @@
 import type { ComponentDefinition, Flow, ResourceUse } from '../engine/types';
 import { bool, hotShardRho, hotShare, hottestFraction, num, standard, str } from './common';
+import { fmtTB, GP3_PER_GB } from './pricing';
 
 const READ_CAP: Record<string, number> = { small: 5_000, medium: 10_000, large: 20_000, xlarge: 40_000 };
 const WRITE_CAP: Record<string, number> = { small: 1_500, medium: 3_000, large: 6_000, xlarge: 12_000 };
@@ -130,7 +131,7 @@ export const postgres: ComponentDefinition = {
       staleReads,
     };
   },
-  cost(cfg) {
+  cost(cfg, u) {
     const shards = num(cfg, 'shards', 1);
     const node = NODE_COST[str(cfg, 'size', 'medium')] ?? 360;
     const lines = [{ label: `Postgres primary ×${shards}`, usd: node * shards }];
@@ -139,6 +140,10 @@ export const postgres: ComponentDefinition = {
     if (bool(cfg, 'standby')) lines.push({ label: 'Standby (Multi-AZ)', usd: node * shards });
     if (bool(cfg, 'pooler')) lines.push({ label: 'PgBouncer', usd: 40 });
     if (bool(cfg, 'crossRegionReplica')) lines.push({ label: 'Cross-region replica (+ transfer)', usd: node * shards * 1.1 });
+    // Shards split the data; every copy (primary, standby, replicas) stores its shard on gp3.
+    const gb = u.scenario.dbStorageGB ?? u.scenario.storageGB;
+    const copies = 1 + rep + (bool(cfg, 'standby') ? 1 : 0) + (bool(cfg, 'crossRegionReplica') ? 1 : 0);
+    if (gb >= 1) lines.push({ label: `Storage gp3 ${fmtTB(gb)} × ${copies} ${copies === 1 ? 'copy' : 'copies'}`, usd: gb * copies * GP3_PER_GB });
     return lines;
   },
   learn: {
@@ -147,6 +152,8 @@ export const postgres: ComponentDefinition = {
     realWorld: 'PostgreSQL or MySQL, often managed: Amazon RDS, Cloud SQL, Azure Database.',
     pairsWith: 'A cache absorbs repeated reads; read replicas take extra read traffic; a standby takes over if the primary dies.',
   },
+  pricing:
+    'Small / Medium / Large / XLarge ≈ Amazon RDS db.r7g.large / xlarge / 2xlarge / 4xlarge on demand (about $0.24 to $1.91 per hour). A Multi-AZ standby and every read replica cost a full instance. Storage (gp3, $0.115/GB-month per copy), IOPS and backups are extra and not modeled.',
   tradeoffs: {
     pros: ['ACID transactions', 'Strong consistency on the primary', 'Rich queries and indexes'],
     cons: ['Writes scale vertically (one primary per shard)', 'Connection limits', 'Replica lag → stale reads', 'Resharding is painful'],

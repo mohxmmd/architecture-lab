@@ -1,5 +1,6 @@
 import type { ComponentDefinition, Flow, Forward } from '../engine/types';
 import { bool, byRole, call, MONTH_SEC, num, standard } from './common';
+import { CDN_EGRESS, CDN_PER_M_REQUESTS, fmtTB, tiered } from './pricing';
 
 const EDGE_CAPACITY = 50_000_000;
 
@@ -72,8 +73,8 @@ export const cdn: ComponentDefinition = {
     }
     const gb = (kbps * MONTH_SEC) / 1e6;
     const lines = [
-      { label: 'CDN egress', usd: gb * 0.02 },
-      { label: 'CDN requests', usd: ((rps * MONTH_SEC) / 1e6) * 0.5 },
+      { label: `CDN egress (${fmtTB(gb)})`, usd: tiered(gb, CDN_EGRESS) },
+      { label: 'CDN requests', usd: ((rps * MONTH_SEC) / 1e6) * CDN_PER_M_REQUESTS },
     ];
     if (bool(cfg, 'originShield')) lines.push({ label: 'Origin shield', usd: 200 });
     return lines;
@@ -84,6 +85,8 @@ export const cdn: ComponentDefinition = {
     realWorld: 'Cloudflare, Amazon CloudFront, Fastly, Akamai.',
     pairsWith: 'Object storage (or your servers) as the origin that serves cache misses.',
   },
+  pricing:
+    'Amazon CloudFront list price (US/Europe): $0.085/GB for the first 10 TB a month, falling step by step to $0.02/GB beyond 5 PB, plus $0.01 per 10,000 HTTPS requests. Origin Shield adds a small per-request fee (modeled as a flat $200). Cloudflare and others sell flat-rate plans, and large customers negotiate committed-use discounts.',
   tradeoffs: {
     pros: ['Serves cacheable bytes near users (low latency)', 'Absorbs flash crowds', 'Cuts origin egress cost'],
     cons: ['Invalidation is hard', 'Dynamic/personalized content does not cache', 'Cold cache after purge sends a wave to origin'],

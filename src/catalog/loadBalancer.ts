@@ -1,5 +1,6 @@
 import type { ComponentDefinition, Flow, Forward, Neighbor, ProcessContext } from '../engine/types';
-import { bool, byRole, num, split, standard, str } from './common';
+import { bool, byRole, bytesPerSec, num, split, standard, str } from './common';
+import { ALB_HOURLY_MONTH, LCU_MONTH, lcus } from './pricing';
 
 const PER_NODE = 250_000;
 
@@ -52,26 +53,43 @@ export const loadBalancer: ComponentDefinition = {
     const healthy = weights.some((w) => w > 0);
     const forwards: Forward[] = [];
     const dropped: Flow = { ...st.dropped };
+    const served: Flow = healthy ? { ...st.served } : {};
+    // Without health checks, the LB keeps sending a dead instance its share; those requests fail.
+    const deadShare = (id: string) => (bool(cfg, 'healthChecks') ? 0 : (ctx.peek(id)?.runtime.mods.deadShare ?? 0));
+    let toDead = 0;
     for (const id in st.served) {
-      if (!healthy) dropped[id] = (dropped[id] ?? 0) + st.served[id];
-      else forwards.push(...split(targets, id, st.served[id], weights));
+      if (!healthy) {
+        dropped[id] = (dropped[id] ?? 0) + st.served[id];
+        continue;
+      }
+      for (const f of split(targets, id, st.served[id], weights)) {
+        const lost = f.rate * deadShare(f.target);
+        if (lost > 0) {
+          f.rate -= lost;
+          served[id] -= lost;
+          dropped[id] = (dropped[id] ?? 0) + lost;
+          toDead += lost;
+        }
+        forwards.push(f);
+      }
     }
     return {
-      served: healthy ? st.served : {},
+      served,
       dropped,
       backlog: st.backlog,
       forwards,
       latencyMs: st.latencyMs,
       resources,
       instances: nodes,
-      events: !healthy && rps > 0 ? ['NO_HEALTHY_BACKENDS'] : [],
+      events: !healthy && rps > 0 ? ['NO_HEALTHY_BACKENDS'] : toDead > 0 ? ['DEAD_BACKEND_IN_ROTATION'] : [],
     };
   },
   cost(cfg, u) {
     const rps = Object.values(u.avgFlow).reduce((a, b) => a + b, 0);
+    const lcu = lcus(rps, bytesPerSec(u.avgFlow, u.types));
     return [
-      { label: 'LB nodes', usd: 25 * num(cfg, 'nodes', 1) },
-      { label: 'LB capacity units', usd: (rps / 1000) * 8 },
+      { label: 'LB nodes', usd: ALB_HOURLY_MONTH * num(cfg, 'nodes', 1) },
+      { label: `LB capacity units (~${Math.ceil(lcu)} LCU)`, usd: lcu * LCU_MONTH },
     ];
   },
   learn: {
@@ -80,6 +98,8 @@ export const loadBalancer: ComponentDefinition = {
     realWorld: 'AWS ALB/NLB, Google Cloud Load Balancing, nginx, HAProxy, Envoy.',
     pairsWith: 'Many identical app server instances behind it.',
   },
+  pricing:
+    'AWS Application Load Balancer: $0.0225/hour (~$16/month) plus $0.008 per LCU-hour (~$5.84 per LCU-month). One LCU covers 1 GB/hour processed, 25 new connections/s, 3,000 active connections or 1,000 rule evaluations/s, and you pay for whichever is highest. Small API requests are usually billed on bytes or new connections.',
   tradeoffs: {
     pros: ['Horizontal scaling of stateless services', 'Health checks give automatic failover'],
     cons: ['Another hop (~1ms)', 'A single LB node is a SPOF', 'Sticky sessions make scaling uneven'],

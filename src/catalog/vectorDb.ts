@@ -83,6 +83,8 @@ export const vectorDb: ComponentDefinition = {
     };
   },
   cost: (cfg) => [{ label: `Vector DB ${num(cfg, 'nodes', 1)} × (1+${num(cfg, 'replicas', 0)}) memory-optimized nodes`, usd: 400 * num(cfg, 'nodes', 1) * (1 + num(cfg, 'replicas', 0)) * (str(cfg, 'index') === 'ivf' ? 0.6 : 1) }],
+  pricing:
+    'About $400 per node: a memory-optimized instance (r7g.2xlarge, 64 GB, ~$0.43/hour) plus a managed-service margin. Managed vector databases (Pinecone, Weaviate Cloud, OpenSearch k-NN) also bill per stored vector and per query.',
   tradeoffs: {
     pros: ['Semantic search: finds meaning, not keywords', 'Millisecond ANN queries over millions of vectors', 'Tunable recall vs speed'],
     cons: ['Approximate: some true neighbors are missed', 'Indexes live in RAM (HNSW): expensive at scale', 'Re-embedding everything when the model changes', 'Filtering + ANN together is hard to do fast'],

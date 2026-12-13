@@ -6,7 +6,7 @@ failure is applied.
 
 | Failure | Applies to | Modifier | Symptoms the player sees | Root cause chain | Fixes (tradeoffs) |
 |---|---|---|---|---|---|
-| **Node down** | any | `down` | errors spike, LB health checks (if on) reroute | lost capacity / SPOF | redundancy, standby, health checks |
+| **Node down** | any | `down`, or one instance of N: capacity × (1 − 1/N) and `deadShare` | errors spike; with LB health checks off, 1/N of requests keep failing (502) | lost capacity / SPOF | redundancy, standby, health checks |
 | **Slow node / dependency** | any, external | latency ×k, capacity ×c | p99 ↑, thread pools saturate upstream, timeouts in logs | slow dependency → Little's law → cascade | timeouts, breaker, bulkheads, async (complexity) |
 | **Capacity drop** | compute, DB | capacity ×c | CPU ↑, queueing ↑ | noisy host / CPU throttling | headroom, autoscaling (reaction delay) |
 | **Cache stampede** | Redis | hot key expired | DB CPU 99%, hit ratio dips, p99 ↑ | expiry → thundering herd → DB overload | request coalescing, SWR (staleness), jittered TTL, lock (latency) |
@@ -19,7 +19,7 @@ failure is applied.
 | **Region outage** | every non-global node in a region (target = region name) | `down` (global tables survive; cross-region Postgres replica promoted after 60 s) | everything in one region fails at once | provider region failure | multi-region routing, replicated data (RTO = detection + TTL, RPO = replication lag) |
 | **Node drain** (Kubernetes) | app, worker | capacity × (1 − 1/pods) with a PDB; all packed pods (~8/node) without | errors in 30 s bursts during upgrades | voluntary disruption without a PodDisruptionBudget | PDB, anti-affinity, N−1 capacity |
 | **Memory leak** | app, worker | latency × (1+g), capacity ÷ (1+g/2), g grows with time; GC logs. On Kubernetes with memory limits: staggered OOMKill restarts instead | p99 creeps up over minutes, then collapse (VMs), or steady restarts (pods) | heap grows until GC thrashes | rollback the leaking build; restart only resets the clock |
-| **Reconnect storm** | client | connect traffic ×k | connections spike, LB/app saturate | synchronized reconnects | jittered client backoff, connection capacity headroom |
+| **Reconnect storm** | client | connect traffic ×k, or ×(1 + (k−1)/3) when every client edge uses jittered backoff | connections spike, LB/app saturate | synchronized reconnects | jittered client backoff, connection capacity headroom |
 | **Provider degradation** | external | latency ×, capacity × | timeouts, retries ↑, worker lag | dependency slow + retries | backoff + jitter, retry budget, breaker, DLQ |
 | **Replica lag** | Postgres | apply rate ×c | stale reads | writes > replica apply rate | read from primary for read-your-writes, scale writes |
 

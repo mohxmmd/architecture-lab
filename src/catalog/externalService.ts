@@ -38,6 +38,8 @@ export const externalService: ComponentDefinition = {
     };
   },
   cost: () => [],
+  pricing:
+    'A third-party provider bills you per call under its own contract. That cost is not counted in your infrastructure budget.',
   tradeoffs: {
     pros: ["Someone else's problem to run"],
     cons: ['Rate limits you cannot change', 'Outages you cannot fix', 'Timeouts are ambiguous: did it succeed?'],

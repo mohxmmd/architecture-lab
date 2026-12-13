@@ -66,6 +66,8 @@ export function baseMonthlyCost(def: ComponentDefinition): number {
   try {
     const usage = {
       avgFlow: {},
+      servedFlow: {},
+      pricingModel: 'committed' as const,
       fromRoles: {},
       types: {},
       scenario: { clientRttMs: 40, workingSetGB: 0, storageGB: 0, concurrentConnections: 0, avgRps: 0 },

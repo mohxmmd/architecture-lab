@@ -1,5 +1,6 @@
 import type { ComponentDefinition, Flow, Forward } from '../engine/types';
 import { bool, byRole, call, MONTH_SEC, num, split, standard, str } from './common';
+import { API_GATEWAY_PER_M, tiered } from './pricing';
 import { balanceWeights } from './loadBalancer';
 
 const PER_NODE = 20_000;
@@ -65,7 +66,10 @@ export const apiGateway: ComponentDefinition = {
         rate -= blocked[id];
       }
       if (t?.tenant && bool(cfg, 'tenantQuotas')) {
-        const quota = ((legitNonTenant * t.share) / Math.max(0.01, 1 - t.share)) * 2;
+        // Each self-hosted node counts on its own unless counters are shared (Redis) or the gateway is managed,
+        // so with local counters a tenant spread over N nodes gets up to N× its quota.
+        const exact = managed || distributed;
+        const quota = ((legitNonTenant * t.share) / Math.max(0.01, 1 - t.share)) * 2 * (exact ? 1 : nodes);
         if (rate > quota) {
           blocked[id] = (blocked[id] ?? 0) + (rate - quota);
           rate = quota;
@@ -108,10 +112,12 @@ export const apiGateway: ComponentDefinition = {
   cost(cfg, u) {
     if (str(cfg, 'mode') === 'managed') {
       const rps = Object.values(u.avgFlow).reduce((a, b) => a + b, 0);
-      return [{ label: 'Managed gateway requests', usd: ((rps * MONTH_SEC) / 1e6) * 3.5 }];
+      return [{ label: 'Managed gateway requests', usd: tiered((rps * MONTH_SEC) / 1e6, API_GATEWAY_PER_M) }];
     }
     return [{ label: 'Gateway nodes', usd: 150 * num(cfg, 'nodes', 1) }];
   },
+  pricing:
+    'Managed: Amazon API Gateway REST APIs cost $3.50 per million requests for the first 333M a month, falling to $1.51/M beyond 20B (HTTP APIs are $1.00/M). Self-hosted (Kong, Envoy): ~$150 per node for the VM, not counting the time to run it.',
   tradeoffs: {
     pros: ['Central auth, rate limiting and quotas', 'Hides internal topology', 'Protects backends from abuse'],
     cons: ['Extra hop and latency', 'Managed pricing per request is very expensive at high RPS', 'Local rate limiting is imprecise across nodes'],

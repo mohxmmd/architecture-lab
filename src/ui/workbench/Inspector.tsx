@@ -1,4 +1,4 @@
-import { Lightbulb, Trash2 } from 'lucide-react';
+import { ChevronRight, Lightbulb, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { getComponent } from '../../catalog';
 import { CLOUDS, cloudName } from '../../catalog/clouds';
@@ -8,6 +8,7 @@ import { getScenario } from '../../scenarios';
 import { useDesign } from '../../state/designStore';
 import { useGame } from '../../state/gameStore';
 import { useSim } from '../../state/simStore';
+import { WhyPanel } from './WhyPanel';
 import { Button, fmtMs, fmtNum, fmtPct, fmtRps, fmtUsd, HEALTH_COLOR, NumberField, SectionTitle, Select, Toggle, UtilBar } from '../common';
 
 function FieldEditor({ field, value, onChange, disabled }: { field: ConfigField; value: unknown; onChange: (v: number | boolean | string) => void; disabled?: boolean }) {
@@ -66,6 +67,8 @@ function NodeInspector({ id }: { id: string }) {
           />
         )}
       </div>
+
+      <WhyPanel id={id} />
 
       {showMetrics && m && (
         <div>
@@ -208,8 +211,12 @@ function OverviewInspector() {
   const asked = useGame((s) => s.asked);
   const s = view === 'scenario' && scenarioId ? getScenario(scenarioId) : undefined;
   const [hints, setHints] = useState(0);
+  const settingsSummary = [CLOUDS.find((c) => c.id === (platform.cloud ?? 'generic'))?.label.split(' (')[0], platform.pricingModel === 'onDemand' ? 'on-demand' : '1-yr plan', platform.metrics ? 'metrics on' : 'no metrics'].join(' · ');
   return (
     <div className="space-y-4">
+      <p className="rounded-md bg-ink-800/60 px-3 py-2 text-[12px] leading-snug text-ink-300">
+        Click a component or a connection to configure it. Delete with Backspace, undo with Ctrl/Cmd+Z.
+      </p>
       {s && (
         <div>
           <SectionTitle>Requirements</SectionTitle>
@@ -246,25 +253,10 @@ function OverviewInspector() {
           </div>
         </div>
       )}
-      <div>
-        <Select
-          label="Cloud provider"
-          help="Shows each component's closest managed product and indicative price differences. Behavior is the same."
-          value={platform.cloud ?? 'generic'}
-          options={CLOUDS.map((c) => ({ value: c.id, label: c.label }))}
-          onChange={(v) => setPlatform({ cloud: v as (typeof CLOUDS)[number]['id'] })}
-        />
-        <SectionTitle>Platform: observability</SectionTitle>
-        <p className="mb-1 text-[11px] text-ink-400">Not free, and not optional in production. What you skip here, you cannot see during an incident.</p>
-        <Toggle label="Metrics" help="Per-component utilization & health ($20/node)" checked={platform.metrics} onChange={(v) => setPlatform({ metrics: v })} />
-        <Toggle label="Logs" help="Error messages during incidents ($0.10/GB)" checked={platform.logs} onChange={(v) => setPlatform({ logs: v })} />
-        <Toggle label="Tracing" help="Where slow requests spend time" checked={platform.tracing} onChange={(v) => setPlatform({ tracing: v })} />
-        <Toggle label="Alerting" help="Page on SLO breach (needs metrics)" checked={platform.alerting} onChange={(v) => setPlatform({ alerting: v })} />
-      </div>
       {s && (
         <div>
           <SectionTitle right={hints < s.hints.length ? <button className="text-[11px] text-sky-300 hover:underline" onClick={() => setHints(hints + 1)}>Show hint</button> : null}>Hints</SectionTitle>
-          {hints === 0 && <p className="text-[12px] text-ink-400">Try first. Hints are there if you get stuck.</p>}
+          {hints === 0 && <p className="text-[12px] text-ink-400">Try first. Hints are there if you get stuck ({s.hints.length} available).</p>}
           {s.hints.slice(0, hints).map((h) => (
             <p key={h} className="mb-1 flex gap-1.5 text-[12px] text-amber-200/90">
               <Lightbulb size={13} className="mt-0.5 shrink-0" /> {h}
@@ -272,7 +264,40 @@ function OverviewInspector() {
           ))}
         </div>
       )}
-      <p className="text-[11px] text-ink-500">Select a component or a connection to configure it. Delete with Backspace. Undo with Ctrl/Cmd+Z.</p>
+      <details className="group rounded-lg border border-ink-700" open={!s || undefined}>
+        <summary className="flex cursor-pointer list-none items-center gap-1.5 px-3 py-2 text-[12px] text-ink-200 hover:text-ink-100 [&::-webkit-details-marker]:hidden">
+          <ChevronRight size={14} className="text-ink-400 transition-transform group-open:rotate-90" />
+          <span className="font-semibold uppercase tracking-wider text-ink-300">Settings</span>
+          <span className="ml-auto truncate text-[11px] text-ink-400">{settingsSummary}</span>
+        </summary>
+        <div className="space-y-3 border-t border-ink-700 px-3 pb-3 pt-2">
+          <Select
+            label="Cloud provider"
+            help="Shows each component's closest managed product and indicative price differences. Behavior is the same."
+            value={platform.cloud ?? 'generic'}
+            options={CLOUDS.map((c) => ({ value: c.id, label: c.label }))}
+            onChange={(v) => setPlatform({ cloud: v as (typeof CLOUDS)[number]['id'] })}
+          />
+          <Select
+            label="Server pricing"
+            help="How always-on servers are billed: a 1-year Savings Plan, or pay-as-you-go list price (about 1.5× more)."
+            value={platform.pricingModel ?? 'committed'}
+            options={[
+              { value: 'committed', label: '1-year commitment (Savings Plan)' },
+              { value: 'onDemand', label: 'On-demand (pay as you go)' },
+            ]}
+            onChange={(v) => setPlatform({ pricingModel: v === 'onDemand' ? 'onDemand' : 'committed' })}
+          />
+          <div>
+            <div className="text-sm text-ink-100">Observability</div>
+            <p className="mb-1 text-[11px] leading-snug text-ink-400">Not free, and not optional in production. What you skip here, you cannot see during an incident.</p>
+            <Toggle label="Metrics" help="Per-component load and health ($20/node)" checked={platform.metrics} onChange={(v) => setPlatform({ metrics: v })} />
+            <Toggle label="Logs" help="Error messages during incidents ($0.10/GB)" checked={platform.logs} onChange={(v) => setPlatform({ logs: v })} />
+            <Toggle label="Tracing" help="Where slow requests spend time" checked={platform.tracing} onChange={(v) => setPlatform({ tracing: v })} />
+            <Toggle label="Alerting" help="Page on SLO breach (needs metrics)" checked={platform.alerting} onChange={(v) => setPlatform({ alerting: v })} />
+          </div>
+        </div>
+      </details>
     </div>
   );
 }
@@ -287,7 +312,7 @@ const Req = ({ k, v }: { k: string; v: string }) => (
 export function Inspector() {
   const selection = useDesign((s) => s.selection);
   return (
-    <div className="h-full overflow-y-auto px-4 py-3">
+    <div key={selection ? `${selection.type}:${selection.id}` : 'overview'} className="h-full overflow-y-auto px-4 py-3">
       {selection?.type === 'node' ? <NodeInspector id={selection.id} /> : selection?.type === 'edge' ? <EdgeInspector id={selection.id} /> : <OverviewInspector />}
     </div>
   );

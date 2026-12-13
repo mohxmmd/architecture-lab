@@ -1,6 +1,9 @@
 import { create } from 'zustand';
 import { getLab, POINTS_PER_CHALLENGE } from '../labs';
+import { emptyProgress, sanitizeProgress, type ProgressData, type ScenarioProgress } from '../persistence/progressData';
 import { store } from '../persistence/storage';
+
+export { mergeProgress, sanitizeProgress, type ProgressData, type ScenarioProgress } from '../persistence/progressData';
 
 export const RANKS = [
   { name: 'Junior Engineer', points: 0 },
@@ -10,21 +13,6 @@ export const RANKS = [
   { name: 'Principal Engineer', points: 1500 },
   { name: 'Distributed Systems Architect', points: 2400 },
 ];
-
-export interface ScenarioProgress {
-  bestScore: number;
-  passed: boolean;
-  attempts: number;
-  clarifyScore?: number;
-  estimateScore?: number;
-  diagnosedFirstTry?: boolean;
-  incidentSolved?: boolean;
-  /** Cheapest passing design, USD/month. */
-  bestCost?: number;
-  /** Best mission rating, 0–3 (see scoring/result.ts). */
-  stars?: number;
-  points: number;
-}
 
 export interface ProgressState {
   scenarios: Record<string, ScenarioProgress>;
@@ -42,65 +30,14 @@ export interface ProgressState {
   completeLabChallenge: (labId: string, challengeId: string) => boolean;
   recordOnCall: (key: string, r: { passed: boolean; score: number; concepts: string[] }) => { pointsGained: number };
   resetProgress: () => void;
+  /** Replaces all progress (cloud sync, after merging with the server copy). */
+  replaceProgress: (data: ProgressData) => void;
 }
 
-const KEY = 'al.progress';
-type Persisted = Pick<ProgressState, 'scenarios' | 'labs' | 'oncall' | 'concepts' | 'stats'>;
-const empty = (): Persisted => ({
-  scenarios: {},
-  labs: {},
-  oncall: {},
-  concepts: [],
-  stats: { systemsDesigned: 0, incidentsSolved: 0, failuresSurvived: 0, maxRps: 0, bestAvailability: 0 },
-});
-
-const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
-const num = (x: unknown, fallback = 0) => (typeof x === 'number' && Number.isFinite(x) ? x : fallback);
-const strings = (x: unknown) => (Array.isArray(x) ? x.filter((v): v is string => typeof v === 'string') : []);
-
-/**
- * Rebuilds progress from whatever is in storage: older builds, hand edits or a half-written value
- * must never crash the home page. Unknown fields are dropped, missing ones get defaults.
- */
-export function sanitizeProgress(raw: unknown): Persisted {
-  const e = empty();
-  if (!isObj(raw)) return e;
-  const scenarios: Record<string, ScenarioProgress> = {};
-  if (isObj(raw.scenarios))
-    for (const [id, v] of Object.entries(raw.scenarios)) {
-      if (!isObj(v)) continue;
-      scenarios[id] = {
-        bestScore: num(v.bestScore),
-        passed: v.passed === true,
-        attempts: num(v.attempts),
-        clarifyScore: typeof v.clarifyScore === 'number' ? v.clarifyScore : undefined,
-        estimateScore: typeof v.estimateScore === 'number' ? v.estimateScore : undefined,
-        diagnosedFirstTry: v.diagnosedFirstTry === true || undefined,
-        incidentSolved: v.incidentSolved === true || undefined,
-        bestCost: typeof v.bestCost === 'number' && Number.isFinite(v.bestCost) ? v.bestCost : undefined,
-        stars: Math.max(0, Math.min(3, Math.round(num(v.stars)))),
-        points: num(v.points),
-      };
-    }
-  const labs: Record<string, string[]> = {};
-  if (isObj(raw.labs)) for (const [id, v] of Object.entries(raw.labs)) labs[id] = strings(v);
-  const oncall: Persisted['oncall'] = {};
-  if (isObj(raw.oncall)) for (const [id, v] of Object.entries(raw.oncall)) if (isObj(v)) oncall[id] = { passed: v.passed === true, bestScore: num(v.bestScore), points: num(v.points) };
-  const st = isObj(raw.stats) ? raw.stats : {};
-  return {
-    scenarios,
-    labs,
-    oncall,
-    concepts: strings(raw.concepts),
-    stats: {
-      systemsDesigned: num(st.systemsDesigned),
-      incidentsSolved: num(st.incidentsSolved),
-      failuresSurvived: num(st.failuresSurvived),
-      maxRps: num(st.maxRps),
-      bestAvailability: num(st.bestAvailability),
-    },
-  };
-}
+export const PROGRESS_KEY = 'al.progress';
+const KEY = PROGRESS_KEY;
+type Persisted = ProgressData;
+const empty = emptyProgress;
 
 /** Points reward demonstrated understanding: passing, a good score, diagnosis, clarification and estimation. */
 function pointsFor(r: Parameters<ProgressState['record']>[1]): number {
@@ -198,6 +135,11 @@ export const useProgress = create<ProgressState>((set, get) => ({
     set(next);
     store.set(KEY, next);
     return { pointsGained: entry.points - (prev?.points ?? 0) };
+  },
+  replaceProgress(data) {
+    const next = sanitizeProgress(data);
+    set(next);
+    store.set(KEY, next);
   },
   resetProgress() {
     const e = empty();

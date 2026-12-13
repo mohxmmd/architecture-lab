@@ -14,7 +14,7 @@ export const videoStreaming: Scenario = {
       { id: 'viewers', q: 'How many concurrent viewers, and what bitrate?', quality: 'critical', answer: '~80K concurrent viewers at peak; ~2 Mbps each, fetched as 4-second segments (~500 KB).' },
       { id: 'rps', q: 'How many segment requests per second?', quality: 'critical', answer: '~19K segment requests/s plus ~1K API calls/s at peak.' },
       { id: 'catalog', q: 'How big is the catalog? How skewed is viewing?', quality: 'critical', answer: 'Large catalog, very skewed: new releases dominate. Edge hit ratios can reach ~97%.' },
-      { id: 'budget', q: 'Budget?', quality: 'critical', answer: '$250,000/month. Bandwidth is the main cost.' },
+      { id: 'budget', q: 'Budget?', quality: 'critical', answer: '$310,000/month. Bandwidth is the main cost.' },
       { id: 'releases', q: 'What happens on release days?', quality: 'useful', answer: 'New episodes drop at a fixed time; edges have not cached them yet.' },
       { id: 'latency', q: 'Startup / segment latency target?', quality: 'useful', answer: 'P99 segment fetch under 400ms.' },
       { id: 'drm', q: 'Do we need DRM?', quality: 'useful', answer: 'Yes, licenses come from a separate service (out of scope here).' },
@@ -26,7 +26,7 @@ export const videoStreaming: Scenario = {
     { id: 'bandwidth', label: 'Peak egress bandwidth', unit: 'GB/s', truth: 9.5, steps: ['19,000 segments/s × 500 KB ≈ 9.5 GB/s (≈ 76 Gbps)'] },
     { id: 'appBoxes', label: 'App servers needed just for bandwidth (10 Gbps NIC)', unit: 'servers', truth: 8, steps: ['76 Gbps ÷ 10 Gbps ≈ 8 servers at 100%, more with headroom: bytes should not flow through app servers'] },
     { id: 'monthly', label: 'Monthly egress (avg 7.6K segments/s)', unit: 'PB', truth: 10, steps: ['7,600 × 500 KB × 2.63M s ≈ 10 PB/month'] },
-    { id: 'cdnCost', label: 'Monthly CDN egress cost at $0.02/GB', unit: 'USD', truth: 200_000, steps: ['10,000,000 GB × $0.02 ≈ $200K (vs ~$900K at cloud egress $0.09/GB)'] },
+    { id: 'cdnCost', label: 'Monthly CDN egress cost (list volume tiers)', unit: 'USD', truth: 240_000, steps: ['10 PB/month crosses every CloudFront tier: $0.085/GB for the first 10 TB down to $0.02/GB beyond 5 PB', '≈ $240K, a blended ~$0.024/GB (vs ~$500K for the same bytes as cloud internet egress)'] },
   ],
   types: [
     { id: 'segment', label: 'GET video segment', share: 0.95, cls: 'media', reqKB: 0.4, respKB: 500, cdnMaxHit: 0.97 },
@@ -34,9 +34,9 @@ export const videoStreaming: Scenario = {
   ],
   peakRps: 20_000,
   avgRps: 8_000,
-  context: { clientRttMs: 120, workingSetGB: 10, storageGB: 1_000_000, concurrentConnections: 0 },
+  context: { clientRttMs: 120, workingSetGB: 10, storageGB: 1_000_000, dbStorageGB: 50, concurrentConnections: 0 },
   timeline: STANDARD_TIMELINE,
-  requirements: { availability: 0.995, p99Ms: 400, budget: 250_000 },
+  requirements: { availability: 0.995, p99Ms: 400, budget: 310_000 },
   starter: design([[['client', 'client', {}, 'Viewers (global)']]], [], {}, ['client']),
   incident: {
     atSec: 70,
@@ -68,7 +68,7 @@ export const videoStreaming: Scenario = {
     ],
     seniorView: 'For media, bandwidth and egress dominate cost and capacity. Keep bytes on the CDN → object storage path and treat the app tier as a control plane.',
   },
-  hints: ['20K × 500 KB segments is ~10 GB/s. Can app servers move that?', 'Egress at $0.09/GB vs $0.02/GB via a CDN.', 'What is the CDN origin for video segments?'],
+  hints: ['20K × 500 KB segments is ~10 GB/s. Can app servers move that?', 'At 10 PB/month, internet egress averages ~$0.05/GB; a CDN averages ~$0.024/GB.', 'What is the CDN origin for video segments?'],
   naiveSolution: design(
     [[['client', 'client', {}, 'Viewers (global)']], [['lb', 'loadBalancer']], [['app', 'appServer', { instances: 10 }]], [['storage', 'objectStorage'], ['db', 'postgres']]],
     [['client', 'lb'], ['lb', 'app'], ['app', 'storage'], ['app', 'db']],

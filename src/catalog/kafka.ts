@@ -116,6 +116,8 @@ export const kafka: ComponentDefinition = {
     };
   },
   cost: (cfg) => [{ label: `Kafka brokers ×${num(cfg, 'brokers', 1)}`, usd: 250 * num(cfg, 'brokers', 1) * Math.max(1, num(cfg, 'replicationFactor', 3) / 3) }],
+  pricing:
+    'About $250 per broker per month: between Amazon MSK kafka.m7g.large ($0.20/hour) and m7g.xlarge ($0.41/hour), with some storage ($0.10/GB-month). MSK Serverless and Confluent Cloud bill per partition-hour and per GB instead.',
   tradeoffs: {
     pros: ['Absorbs spikes (buffer)', 'Durable + replayable', 'Very high throughput', 'Many consumer groups read the same stream'],
     cons: ['Operational complexity', 'Ordering only within a partition', 'Consumer parallelism ≤ partitions', 'Async adds delay; consumer lag'],

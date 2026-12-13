@@ -1,5 +1,6 @@
 import type { ComponentDefinition, Flow, PeekView, ResourceUse } from '../engine/types';
 import { hotShardRho, hotShare, hottestFraction, num, standard, str } from './common';
+import { MEMCACHED_PER_GB } from './pricing';
 import { cacheHitRatio } from './redis';
 
 const OPS_PER_NODE = 400_000;
@@ -74,7 +75,9 @@ export const memcached: ComponentDefinition = {
       events,
     };
   },
-  cost: (cfg) => [{ label: `Memcached ${num(cfg, 'shards', 1)} × ${num(cfg, 'memoryGB', 16)}GB`, usd: num(cfg, 'memoryGB', 16) * 12 * num(cfg, 'shards', 1) }],
+  cost: (cfg) => [{ label: `Memcached ${num(cfg, 'shards', 1)} × ${num(cfg, 'memoryGB', 16)}GB`, usd: num(cfg, 'memoryGB', 16) * MEMCACHED_PER_GB * num(cfg, 'shards', 1) }],
+  pricing:
+    'ElastiCache for Memcached on the same r7g nodes, ~$12 per GB per node. There are no replicas: losing a node loses its share of the cache.',
   tradeoffs: {
     pros: ['Multi-threaded: several times Redis throughput per node', 'Simple and predictable', 'Cheaper per GB (no replicas)'],
     cons: ['No replication: a dead node is a cold slice of the keyspace', 'No persistence', 'Only get/set: no structures, pub/sub, locks or counters', 'One hot key still lands on one node'],

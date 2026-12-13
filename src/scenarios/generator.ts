@@ -3,6 +3,7 @@ import { Rng } from '../engine/rng';
 import { Simulator } from '../engine/simulator';
 import type { Design, RequestType } from '../engine/types';
 import { design } from './builder';
+import { generatedSolution } from './generatorSolution';
 import { STANDARD_TIMELINE, type Scenario, type ScenarioIncident, type Tier } from './schema';
 
 /**
@@ -15,7 +16,15 @@ import { STANDARD_TIMELINE, type Scenario, type ScenarioIncident, type Tier } fr
  * generator: `random-<seed>` ids and their numbers are unchanged.
  */
 
-type Family = 'read-api' | 'ingest' | 'media';
+export type Family = 'read-api' | 'ingest' | 'media' | 'search' | 'jobs';
+
+/**
+ * Every family, for challenges that name theirs (`random-<slug>-…`). The implicit `random-<seed>`
+ * ids keep drawing from each profile's original `families`, so old seeds stay the same challenge.
+ */
+export const FAMILIES: Family[] = ['read-api', 'ingest', 'media', 'search', 'jobs'];
+const SLUG: Record<Family, string> = { 'read-api': 'read', ingest: 'ingest', media: 'media', search: 'search', jobs: 'jobs' };
+const BY_SLUG = Object.fromEntries(FAMILIES.map((f) => [SLUG[f], f])) as Record<string, Family>;
 
 export type Difficulty = 'easy' | 'medium' | 'hard' | 'expert';
 export const DIFFICULTIES: Difficulty[] = ['easy', 'medium', 'hard', 'expert'];
@@ -46,7 +55,7 @@ const PROFILES: Record<Difficulty, Profile> = {
     families: ['read-api', 'media', 'read-api'],
     scale: 0.25,
     rpsStep: 100,
-    p99: { 'read-api': [300, 400], ingest: [300, 400], media: [400, 500] },
+    p99: { 'read-api': [300, 400], ingest: [300, 400], media: [400, 500], search: [400, 500], jobs: [300, 400] },
     readAvailability: [0.99, 0.995],
     availability: 0.99,
     util: 0.6,
@@ -61,7 +70,7 @@ const PROFILES: Record<Difficulty, Profile> = {
     families: ['read-api', 'ingest', 'media'],
     scale: 1,
     rpsStep: 1000,
-    p99: { 'read-api': [150, 200, 250], ingest: [200, 300], media: [250, 300, 400] },
+    p99: { 'read-api': [150, 200, 250], ingest: [200, 300], media: [250, 300, 400], search: [250, 300], jobs: [200, 300] },
     readAvailability: [0.995, 0.999],
     availability: 0.999,
     util: 0.6,
@@ -70,13 +79,13 @@ const PROFILES: Record<Difficulty, Profile> = {
     spike: 1.3,
     stampedeBoost: 0.25,
     maxAsks: 5,
-    tier: (f) => (f === 'ingest' ? 3 : 2),
+    tier: (f) => (f === 'ingest' || f === 'jobs' ? 3 : 2),
   },
   hard: {
     families: ['read-api', 'ingest', 'media'],
     scale: 2,
     rpsStep: 1000,
-    p99: { 'read-api': [120, 150], ingest: [150, 200], media: [200, 250] },
+    p99: { 'read-api': [120, 150], ingest: [150, 200], media: [200, 250], search: [200, 250], jobs: [150, 200] },
     readAvailability: [0.999, 0.999],
     availability: 0.999,
     util: 0.55,
@@ -91,7 +100,7 @@ const PROFILES: Record<Difficulty, Profile> = {
     families: ['read-api', 'ingest', 'media'],
     scale: 3.5,
     rpsStep: 1000,
-    p99: { 'read-api': [100, 120], ingest: [120, 150], media: [150, 200] },
+    p99: { 'read-api': [100, 120], ingest: [120, 150], media: [150, 200], search: [150, 200], jobs: [120, 150] },
     readAvailability: [0.9995, 0.9995],
     availability: 0.9995,
     util: 0.5,
@@ -104,18 +113,20 @@ const PROFILES: Record<Difficulty, Profile> = {
   },
 };
 
-const FAMILY_LABEL: Record<Family, string> = { 'read-api': 'Read-heavy API', ingest: 'Event ingestion', media: 'Media delivery' };
+export const FAMILY_LABEL: Record<Family, string> = { 'read-api': 'Read-heavy API', ingest: 'Event ingestion', media: 'Media delivery', search: 'Search-heavy catalog', jobs: 'Background jobs' };
 const PRODUCTS: Record<Family, string[]> = {
   'read-api': ['a product catalog API', 'a public profile service', 'a pricing lookup API', 'a game leaderboard'],
   ingest: ['a clickstream collector', 'a payments event log', 'an ad-impression tracker', 'a fleet GPS tracker'],
   media: ['a recipe site with photos', 'a podcast host', 'an online course platform', 'a meme gallery'],
+  search: ['a marketplace with full-text search', 'a job board', 'a real-estate listings site', 'a recipe search engine'],
+  jobs: ['a PDF report generator', 'a video thumbnail service', 'an invoice renderer', 'an image resizing API'],
 };
 
 const round = (x: number, to: number) => Math.max(to, Math.round(x / to) * to);
 const pick = <T,>(rng: Rng, xs: T[]): T => xs[Math.floor(rng.next() * xs.length)];
 const between = (rng: Rng, a: number, b: number) => a + rng.next() * (b - a);
 
-interface Params {
+export interface Params {
   difficulty: Difficulty;
   /** Headroom multiplier relative to medium's 60% target utilisation. */
   h: number;
@@ -131,10 +142,12 @@ interface Params {
 }
 
 // Every difficulty draws from the rng in the same order, so medium reproduces the original numbers.
-function params(seed: number, difficulty: Difficulty): Params {
+function params(seed: number, difficulty: Difficulty, forced?: Family): Params {
   const prof = PROFILES[difficulty];
   const rng = new Rng(seed * 7919 + 17);
-  const family = pick<Family>(rng, prof.families);
+  // Always draw, so the rest of the stream is the same whether or not the family is named.
+  const drawn = pick<Family>(rng, prof.families);
+  const family = forced ?? drawn;
   const product = pick(rng, PRODUCTS[family]);
   const base = { difficulty, h: prof.util / 0.6, family, product };
   const peak = (a: number, b: number) => round(between(rng, a * prof.scale, b * prof.scale), prof.rpsStep);
@@ -170,6 +183,42 @@ function params(seed: number, difficulty: Difficulty): Params {
       types: [
         { id: 'event', label: 'POST /events', share: 1 - readShare, cls: 'write', reqKB: 0.5, respKB: 0.1, asyncOk: true, hotKeyShare: 0.2, fineHotKeyShare: 0.001 },
         { id: 'query', label: 'GET /reports/:id', share: readShare, cls: 'read', reqKB: 0.3, respKB: 6, cacheable: true, dbOps: 2, fineHotKeyShare: 0.001 },
+      ],
+    };
+  }
+  if (family === 'search') {
+    const peakRps = peak(4_000, 30_000);
+    const searchShare = Math.round(between(rng, 0.45, 0.7) * 100) / 100;
+    return {
+      ...base,
+      peakRps,
+      readShare: 0.97,
+      p99Ms: pick(rng, prof.p99[family]),
+      availability: prof.availability,
+      workingSetGB: round(between(rng, 16, 48), 4),
+      hotKeyShare: 0.02,
+      types: [
+        { id: 'search', label: 'GET /search?q=', share: searchShare, cls: 'read', reqKB: 0.3, respKB: 6, search: true, searchCost: 25 },
+        { id: 'item', label: 'GET /items/:id', share: 0.97 - searchShare, cls: 'read', reqKB: 0.3, respKB: 4, cacheable: true, dbOps: 2, hotKeyShare: 0.02 },
+        { id: 'update', label: 'PATCH /items/:id', share: 0.03, cls: 'write', reqKB: 2, respKB: 0.3, cacheable: true, indexed: true },
+      ],
+    };
+  }
+  if (family === 'jobs') {
+    const peakRps = peak(2_000, 12_000);
+    const submitShare = Math.round(between(rng, 0.2, 0.4) * 100) / 100;
+    const processingCost = Math.round(between(rng, 6, 20));
+    return {
+      ...base,
+      peakRps,
+      readShare: 1 - submitShare,
+      p99Ms: pick(rng, prof.p99[family]),
+      availability: prof.availability,
+      workingSetGB: 4,
+      hotKeyShare: 0,
+      types: [
+        { id: 'submit', label: 'POST /jobs', share: submitShare, cls: 'write', reqKB: 2, respKB: 0.2, asyncOk: true, needsWorker: true, processingCost },
+        { id: 'status', label: 'GET /jobs/:id', share: 1 - submitShare, cls: 'read', reqKB: 0.3, respKB: 0.5, cacheable: true },
       ],
     };
   }
@@ -238,6 +287,52 @@ function reference(p: Params): Design {
       { metrics: true, alerting: true },
     );
   }
+  if (p.family === 'search') {
+    const searches = p.peakRps * p.types[0].share;
+    const items = p.peakRps * p.types[1].share;
+    // Medium nodes (~900 searches/s) when three of them are enough, large (~2,000/s) beyond that.
+    const esSize = searches <= 3 * 900 * 0.5 * p.h ? 'medium' : 'large';
+    const esNodes = Math.max(3, Math.ceil(searches / ((esSize === 'large' ? 2000 : 900) * 0.5 * p.h)));
+    const replicas = Math.max(1, Math.ceil((items * 0.15 * 2) / (20_000 * 0.5 * p.h)));
+    return design(
+      [
+        [['client', 'client']],
+        [['lb', 'loadBalancer']],
+        [['app', 'appServer', { instances: app }]],
+        [['cache', 'redis', { memoryGB: p.workingSetGB, replicas: 1, coalescing: true }], ['db', 'postgres', { size: 'large', standby: true, readReplicas: replicas, pooler: true }], ['es', 'elasticsearch', { dataNodes: esNodes, size: esSize, replicas: 1 }]],
+      ],
+      [['client', 'lb'], ['lb', 'app'], ['app', 'cache', { timeoutMs: 100 }], ['app', 'db', { timeoutMs: 1000 }], ['app', 'es', { timeoutMs: 1000 }]],
+      { metrics: true, alerting: true },
+    );
+  }
+  if (p.family === 'jobs') {
+    const submits = p.peakRps * p.types[0].share;
+    const cost = p.types[0].processingCost ?? 1;
+    const jobsApp = Math.max(3, Math.ceil((submits * 0.5 + reads) / (3000 * 0.6 * p.h)));
+    const workers = Math.max(2, Math.ceil((submits * cost) / (6000 * 0.6 * p.h)));
+    // Every job is a row: past what one primary writes comfortably, shard by job id.
+    const shards = Math.max(1, Math.ceil(submits / (6000 * 0.5 * p.h)));
+    return design(
+      [
+        [['client', 'client']],
+        [['lb', 'loadBalancer']],
+        [['app', 'appServer', { instances: jobsApp }]],
+        [['queue', 'kafka', { partitions: Math.max(12, workers * 2), partitionKey: 'fine' }], ['cache', 'redis', { memoryGB: 4, replicas: 1 }]],
+        [['workers', 'worker', { instances: workers, size: 'large', concurrency: 200 }]],
+        [['db', 'postgres', { size: 'large', standby: true, pooler: true, ...(shards > 1 ? { shards, partitionKey: 'fine' } : {}) }]],
+      ],
+      [
+        ['client', 'lb'],
+        ['lb', 'app'],
+        ['app', 'queue', { timeoutMs: 500 }],
+        ['app', 'cache', { timeoutMs: 100 }],
+        ['app', 'db', { timeoutMs: 1000 }],
+        ['queue', 'workers'],
+        ['workers', 'db', { timeoutMs: 1000, retries: 2 }],
+      ],
+      { metrics: true, alerting: true },
+    );
+  }
   // Uploads are writes: at Hard/Expert scale they need more than one primary.
   const shards = Math.max(1, Math.ceil(writes / (6000 * 0.5 * p.h)));
   return design(
@@ -272,6 +367,21 @@ function incidentFor(p: Params, rng: Rng): ScenarioIncident {
         { id: 'crash', text: 'The database crashed', correct: false, feedback: 'The database is up but overloaded.' },
       ],
     };
+  if (p.family === 'search' && rng.next() < 0.5)
+    return {
+      ...base,
+      durationSec: 40,
+      failure: 'node_down',
+      target: 'role:search',
+      title: 'A search node died',
+      changes: [{ atSec: 69, text: 'Cloud provider: instance retirement notice for a search data node' }],
+      rootCause: 'One search data node went away. Its shards fell back to their replicas on the other nodes, which now carry its share of the queries.',
+      diagnosis: [
+        { id: 'node', text: 'A search node died and the others took over its shards', correct: true, feedback: 'Yes: one node is down, the rest run hotter, and replicas kept every shard searchable.' },
+        { id: 'spike', text: 'Search traffic spiked', correct: false, feedback: 'Requests per second are flat.' },
+        { id: 'index', text: 'A bad mapping change broke the index', correct: false, feedback: 'Nothing was deployed to the index.' },
+      ],
+    };
   return {
     ...base,
     durationSec: 30,
@@ -279,7 +389,7 @@ function incidentFor(p: Params, rng: Rng): ScenarioIncident {
     target: 'role:client',
     params: { factor: prof.spike },
     title: `Traffic jumped ${pct}%`,
-    changes: [{ atSec: 68, text: p.family === 'ingest' ? 'A partner started replaying a backlog' : 'A newsletter went out to every customer' }],
+    changes: [{ atSec: 68, text: p.family === 'ingest' ? 'A partner started replaying a backlog' : p.family === 'jobs' ? 'A customer bulk-submitted last month\'s jobs' : 'A newsletter went out to every customer' }],
     rootCause: `A burst of ${prof.spike}× normal peak hit the entry tier for half a minute.`,
     diagnosis: [
       { id: 'burst', text: 'A traffic burst above normal peak', correct: true, feedback: `Yes: requests per second rose ${pct}% while nothing else changed. Headroom, buffering or autoscaling absorb it.` },
@@ -306,12 +416,23 @@ function costOf(d: Design, p: Params, avgRps: number): number {
 
 const cache = new Map<string, Scenario>();
 
-/** Medium keeps the original `random-<seed>` id; other difficulties are `random-<difficulty>-<seed>`. */
-export const generatedId = (seed: number, difficulty: Difficulty = 'medium') => (difficulty === 'medium' ? `random-${seed}` : `random-${difficulty}-${seed}`);
+/**
+ * Medium keeps the original `random-<seed>` id; other difficulties are `random-<difficulty>-<seed>`.
+ * A named family adds its slug first: `random-search-hard-12`.
+ */
+export const generatedId = (seed: number, difficulty: Difficulty = 'medium', family?: Family) =>
+  `random-${family ? `${SLUG[family]}-` : ''}${difficulty === 'medium' ? '' : `${difficulty}-`}${seed}`;
 
-export function parseGeneratedId(id: string): { seed: number; difficulty: Difficulty } | null {
-  const m = /^random-(?:(easy|medium|hard|expert)-)?(\d+)$/.exec(id);
-  return m ? { seed: Number(m[2]), difficulty: (m[1] as Difficulty | undefined) ?? 'medium' } : null;
+export function parseGeneratedId(id: string): { seed: number; difficulty: Difficulty; family?: Family } | null {
+  const m = /^random-(?:(read|ingest|media|search|jobs)-)?(?:(easy|medium|hard|expert)-)?(\d+)$/.exec(id);
+  if (!m) return null;
+  return { seed: Number(m[3]), difficulty: (m[2] as Difficulty | undefined) ?? 'medium', ...(m[1] ? { family: BY_SLUG[m[1]] } : {}) };
+}
+
+/** A new random challenge drawn from every family (including those `random-<seed>` never picks). */
+export function randomChallengeId(seed: number, difficulty: Difficulty = 'medium'): string {
+  const family = pick(new Rng(seed * 31 + 7), difficulty === 'easy' ? FAMILIES.filter((f) => f !== 'ingest' && f !== 'jobs') : FAMILIES);
+  return generatedId(seed, difficulty, family);
 }
 
 export const isGenerated = (id: string) => parseGeneratedId(id) !== null;
@@ -326,14 +447,15 @@ const KIND_NAME: Record<string, string> = {
   cassandra: 'Cassandra',
   cdn: 'a CDN',
   objectStorage: 'object storage',
+  elasticsearch: 'a search engine',
 };
 
-export function generateScenario(seed: number, difficulty: Difficulty = 'medium'): Scenario {
-  const key = `${difficulty}:${seed}`;
+export function generateScenario(seed: number, difficulty: Difficulty = 'medium', family?: Family): Scenario {
+  const key = `${family ?? ''}:${difficulty}:${seed}`;
   const hit = cache.get(key);
   if (hit) return hit;
   const prof = PROFILES[difficulty];
-  const p = params(seed, difficulty);
+  const p = params(seed, difficulty, family);
   const rng = new Rng(seed * 104729 + 3);
   const avgRps = Math.round(p.peakRps / 3);
   const ref = reference(p);
@@ -343,7 +465,7 @@ export function generateScenario(seed: number, difficulty: Difficulty = 'medium'
   const parts = Array.from(new Set(ref.nodes.filter((n) => n.kind !== 'client').map((n) => KIND_NAME[n.kind] ?? n.kind)));
   const perDay = Math.round((avgRps * 86_400) / 1e6);
   const s: Scenario = {
-    id: generatedId(seed, difficulty),
+    id: generatedId(seed, difficulty, family),
     tier: prof.tier(p.family),
     title: `Random (${DIFFICULTY_LABEL[difficulty]}): ${FAMILY_LABEL[p.family]} #${seed}`,
     tagline: `Build ${p.product}. ${(p.peakRps / 1000).toFixed(0)}K req/s at peak, p99 ≤ ${p.p99Ms} ms, $${budget.toLocaleString('en-US')}/month.`,
@@ -370,7 +492,7 @@ export function generateScenario(seed: number, difficulty: Difficulty = 'medium'
     avgRps,
     context: { clientRttMs: 40, workingSetGB: p.workingSetGB, storageGB: 2000, concurrentConnections: 0 },
     timeline: STANDARD_TIMELINE,
-    requirements: { availability: p.availability, p99Ms: p.p99Ms, budget, ...(p.family === 'ingest' ? { maxAsyncDelaySec: 60 } : {}) },
+    requirements: { availability: p.availability, p99Ms: p.p99Ms, budget, ...(p.family === 'ingest' ? { maxAsyncDelaySec: 60 } : p.family === 'jobs' ? { maxAsyncDelaySec: 120 } : {}) },
     starter: design([[['client', 'client']]], [], {}, ['client']),
     incident: incidentFor(p, rng),
     teaching: {
@@ -380,9 +502,13 @@ export function generateScenario(seed: number, difficulty: Difficulty = 'medium'
           ? 'Read-heavy traffic is solved by caching and read replicas; the database must still survive cache misses.'
           : p.family === 'ingest'
             ? 'Write-heavy ingestion needs a buffer (a log) and a store whose write capacity grows with nodes.'
-            : 'Large responses make bandwidth the cost and the bottleneck: serve bytes from a CDN and object storage, not app servers.',
+            : p.family === 'search'
+              ? 'Full-text search scans in a relational database cost dozens of row reads per query; an inverted index answers them in one lookup.'
+              : p.family === 'jobs'
+                ? 'CPU-heavy work does not belong on the request path: accept the job, queue it, and size a worker pool for the processing cost.'
+                : 'Large responses make bandwidth the cost and the bottleneck: serve bytes from a CDN and object storage, not app servers.',
       signals: ['Find the first resource to saturate as traffic ramps', 'Check cost per component against the budget'],
-      fixes: [{ fix: 'See the reference design after you pass', tradeoff: `There are many valid designs; the budget leaves ~${slackPct}% room.` }],
+      fixes: [{ fix: 'Open the solution on the review page: the reference design and the other ways to build it', tradeoff: `There are many valid designs; the budget leaves ~${slackPct}% room.` }],
       seniorView: 'Start from the numbers: which resource does peak traffic exhaust first, and what does each fix cost?',
     },
     hints: [
@@ -396,6 +522,7 @@ export function generateScenario(seed: number, difficulty: Difficulty = 'medium'
         ? design([[['client', 'client']], [['app', 'appServer', { instances: 1, size: 'small' }]], [['db', 'postgres', { size: 'small' }]]], [['client', 'app'], ['app', 'db']])
         : design([[['client', 'client']], [['lb', 'loadBalancer']], [['app', 'appServer', { instances: 2 }]], [['db', 'postgres']]], [['client', 'lb'], ['lb', 'app'], ['app', 'db']]),
     referenceSolution: ref,
+    solution: generatedSolution(p, ref, refCost, budget),
   };
   cache.set(key, s);
   return s;

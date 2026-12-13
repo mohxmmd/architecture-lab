@@ -17,7 +17,7 @@ export const newsFeed: Scenario = {
       { id: 'freshness', q: 'How quickly must a post appear in followers\' feeds?', quality: 'critical', answer: 'Within ~60 seconds is fine.' },
       { id: 'latency', q: 'Feed load latency target?', quality: 'useful', answer: 'P99 < 200ms.' },
       { id: 'ranking', q: 'Is the feed ranked or chronological?', quality: 'useful', answer: 'Chronological for this version.' },
-      { id: 'budget', q: 'Budget?', quality: 'useful', answer: '$14,000/month (bandwidth included).' },
+      { id: 'budget', q: 'Budget?', quality: 'useful', answer: '$19,500/month (bandwidth and storage included).' },
       { id: 'likes', q: 'Should likes be shown with animations?', quality: 'irrelevant', answer: 'UI detail.' },
       { id: 'android', q: 'Do we build Android first?', quality: 'irrelevant', answer: 'Not relevant.' },
     ],
@@ -37,7 +37,7 @@ export const newsFeed: Scenario = {
   avgRps: 15_000,
   context: { clientRttMs: 40, workingSetGB: 48, storageGB: 20_000, concurrentConnections: 0 },
   timeline: STANDARD_TIMELINE,
-  requirements: { availability: 0.999, p99Ms: 200, budget: 14000, maxAsyncDelaySec: 60 },
+  requirements: { availability: 0.999, p99Ms: 200, budget: 19500, maxAsyncDelaySec: 60 },
   starter: design([[['client', 'client']]], [], {}, ['client']),
   incident: {
     atSec: 70,

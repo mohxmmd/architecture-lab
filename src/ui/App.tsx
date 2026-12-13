@@ -1,4 +1,4 @@
-import { BellRing, Boxes, ChevronRight, FlaskConical, Microscope } from 'lucide-react';
+import { BellRing, BookOpen, Boxes, ChevronRight, FlaskConical, Microscope } from 'lucide-react';
 import { lazy, Suspense, useState } from 'react';
 import { store } from '../persistence/storage';
 import { ErrorBoundary } from './ErrorBoundary';
@@ -7,17 +7,32 @@ import { useOnCall } from '../state/oncallStore';
 import { getScenario, STUDY_PATH } from '../scenarios';
 import { PHASES, useGame } from '../state/gameStore';
 import { rankFor, totalPoints, useProgress } from '../state/progressStore';
+import { useHelp } from '../state/helpStore';
 import { cx } from './common';
+import { GuideDrawer, useGuideShortcut } from './help/GuideDrawer';
 import { Home } from './home/Home';
-import { OnCallView } from './oncall/OnCallView';
+import { AccountMenu } from './account/AccountMenu';
+import { InterviewTimer } from './learn/Interview';
 import { BriefPhase } from './phases/BriefPhase';
 import { ClarifyPhase } from './phases/ClarifyPhase';
 import { EstimatePhase } from './phases/EstimatePhase';
-import { ReviewPhase } from './phases/ReviewPhase';
-import { Workbench } from './workbench/Workbench';
 
-// Labs are a separate chunk: most sessions start with scenarios.
+// Heavy screens are separate chunks, so the home page loads fast: the canvas (React Flow, charts),
+// the review (charts, solution panel), on-call and the labs.
 const LabView = lazy(() => import('./labs/LabView').then((m) => ({ default: m.LabView })));
+const Workbench = lazy(() => import('./workbench/Workbench').then((m) => ({ default: m.Workbench })));
+const ReviewPhase = lazy(() => import('./phases/ReviewPhase').then((m) => ({ default: m.ReviewPhase })));
+const OnCallView = lazy(() => import('./oncall/OnCallView').then((m) => ({ default: m.OnCallView })));
+const SharePreview = lazy(() => import('./account/Share').then((m) => ({ default: m.SharePreview })));
+
+/** `?share=<id>` or `#/share/<id>` in the address bar (read once at startup). */
+const SHARE_ID = (() => {
+  const q = new URLSearchParams(location.search).get('share');
+  if (q && /^[A-Za-z0-9_-]{6,32}$/.test(q)) return q;
+  return /^#\/share\/([A-Za-z0-9_-]{6,32})$/.exec(location.hash)?.[1] ?? null;
+})();
+
+const Loading = ({ what }: { what: string }) => <p className="p-6 text-ink-400">Loading {what}…</p>;
 
 function TopBar() {
   const view = useGame((s) => s.view);
@@ -33,22 +48,42 @@ function TopBar() {
   const { rank } = rankFor(points);
   const s = scenarioId ? getScenario(scenarioId) : undefined;
   return (
-    <header className="flex h-12 shrink-0 items-center gap-4 border-b border-ink-700 bg-ink-950 px-4">
-      <button onClick={goHome} className="flex items-center gap-2 font-semibold tracking-tight text-ink-100">
+    <header className="flex h-12 shrink-0 items-center gap-2 border-b border-ink-700 bg-ink-950 px-3 sm:gap-4 sm:px-4">
+      <button onClick={goHome} aria-label="Architecture Lab home" className="flex shrink-0 items-center gap-2 whitespace-nowrap font-semibold tracking-tight text-ink-100">
         <Boxes size={20} className="text-sky-400" />
-        Architecture Lab
+        {/* Away from home, small screens keep only the logo so the breadcrumb and phases fit. */}
+        <span className={cx(view !== 'home' && 'hidden md:inline')}>Architecture Lab</span>
       </button>
       {view === 'scenario' && s && (
         <>
-          <ChevronRight size={14} className="text-ink-500" />
-          {STUDY_PATH.includes(s.id) && <span className="font-mono text-[11px] text-ink-400">LVL {STUDY_PATH.indexOf(s.id) + 1}</span>}
-          <span className="text-sm text-ink-200">{s.title}</span>
-          <nav className="ml-4 flex items-center gap-1">
+          <ChevronRight size={14} className="hidden shrink-0 text-ink-500 sm:block" />
+          {STUDY_PATH.includes(s.id) && <span className="hidden shrink-0 font-mono text-[11px] text-ink-400 lg:inline">LVL {STUDY_PATH.indexOf(s.id) + 1}</span>}
+          <span className="min-w-0 truncate text-sm text-ink-200" title={s.title}>
+            {s.title}
+          </span>
+          {/* Narrow screens: the five steps as one compact menu. */}
+          <label className="shrink-0 min-[1400px]:hidden">
+            <span className="sr-only">Step</span>
+            <select
+              value={phase}
+              onChange={(e) => setPhase(e.target.value as (typeof PHASES)[number]['id'])}
+              className="rounded-full border border-sky-500/30 bg-sky-500/10 py-1 pl-2.5 pr-1 text-[12px] text-sky-200 outline-none focus:border-sky-400"
+            >
+              {PHASES.map((p, i) => (
+                <option key={p.id} value={p.id} disabled={p.id === 'review' && phase !== 'review'}>
+                  {i + 1}/{PHASES.length} {p.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <nav className="ml-4 hidden shrink-0 items-center gap-1 min-[1400px]:flex" aria-label="Steps">
             {PHASES.map((p, i) => (
               <button
                 key={p.id}
                 onClick={() => setPhase(p.id)}
                 disabled={p.id === 'review'}
+                title={p.hint}
+                aria-current={phase === p.id ? 'step' : undefined}
                 className={cx(
                   'flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px]',
                   phase === p.id ? 'bg-sky-500/15 text-sky-200' : 'text-ink-400 hover:enabled:text-ink-200',
@@ -64,44 +99,49 @@ function TopBar() {
       )}
       {view === 'sandbox' && (
         <>
-          <ChevronRight size={14} className="text-ink-500" />
-          <span className="flex items-center gap-1.5 text-sm text-ink-200">
+          <ChevronRight size={14} className="shrink-0 text-ink-500" />
+          <span className="flex min-w-0 items-center gap-1.5 truncate text-sm text-ink-200">
             <FlaskConical size={14} /> Sandbox
           </span>
         </>
       )}
       {view === 'lab' && labId && (
         <>
-          <ChevronRight size={14} className="text-ink-500" />
-          <span className="flex items-center gap-1.5 text-sm text-ink-200">
+          <ChevronRight size={14} className="hidden shrink-0 text-ink-500 sm:block" />
+          <span className="hidden shrink-0 items-center gap-1.5 text-sm text-ink-200 sm:flex">
             <Microscope size={14} /> Labs
           </span>
-          <ChevronRight size={14} className="text-ink-500" />
-          <span className="text-sm text-ink-200">{getLab(labId)?.title}</span>
+          <ChevronRight size={14} className="shrink-0 text-ink-500" />
+          <span className="min-w-0 truncate text-sm text-ink-200">{getLab(labId)?.title}</span>
         </>
       )}
       {view === 'oncall' && onCall && (
         <>
-          <ChevronRight size={14} className="text-ink-500" />
-          <span className="flex items-center gap-1.5 text-sm text-ink-200">
+          <ChevronRight size={14} className="hidden shrink-0 text-ink-500 sm:block" />
+          <span className="hidden shrink-0 items-center gap-1.5 text-sm text-ink-200 sm:flex">
             <BellRing size={14} /> {onCall.kind === 'shift' ? 'On-call' : 'Deploy drill'}
           </span>
-          <ChevronRight size={14} className="text-ink-500" />
-          <span className="text-sm text-ink-200">{onCall.kind === 'shift' ? onCall.session.shift.title : onCall.session.drill.title}</span>
+          <ChevronRight size={14} className="shrink-0 text-ink-500" />
+          <span className="min-w-0 truncate text-sm text-ink-200">{onCall.kind === 'shift' ? onCall.session.shift.title : onCall.session.drill.title}</span>
         </>
       )}
-      <div className="ml-auto flex items-center gap-3">
+      <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3">
+        {view === 'scenario' && <InterviewTimer />}
+        <button onClick={() => useHelp.getState().openGuide()} className="flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] text-ink-200 hover:bg-ink-800 hover:text-ink-100" title="How to play, the basics and a glossary (?)" aria-label="Guide">
+          <BookOpen size={14} className="text-sky-400" /> <span className="hidden sm:inline">Guide</span>
+        </button>
         {view !== 'home' && (
-          <button onClick={() => (goHome(), setTimeout(() => document.getElementById('labs')?.scrollIntoView({ behavior: 'smooth' }), 0))} className="text-[12.5px] text-ink-300 hover:text-ink-100">
+          <button onClick={() => (goHome(), setTimeout(() => document.getElementById('labs')?.scrollIntoView({ behavior: 'smooth' }), 0))} className="hidden text-[12.5px] text-ink-300 hover:text-ink-100 md:inline">
             Labs
           </button>
         )}
         {view !== 'sandbox' && (
-          <button onClick={openSandbox} className="text-[12.5px] text-ink-300 hover:text-ink-100">
+          <button onClick={openSandbox} className={cx('text-[12.5px] text-ink-300 hover:text-ink-100', view !== 'home' && 'hidden sm:inline')}>
             Sandbox
           </button>
         )}
-        <span className="rounded-full border border-ink-600 px-3 py-1 text-[12px] text-ink-200">
+        <AccountMenu />
+        <span className="hidden whitespace-nowrap rounded-full border border-ink-600 px-3 py-1 text-[12px] text-ink-200 lg:inline">
           {rank.name} · <span className="font-mono">{points}</span> pts
         </span>
       </div>
@@ -130,17 +170,32 @@ export function App() {
   const phase = useGame((s) => s.phase);
   const scenarioId = useGame((s) => s.scenarioId);
   const labId = useGame((s) => s.labId);
+  useGuideShortcut();
   return (
     <div className="flex h-full flex-col">
+      <GuideDrawer />
+      {SHARE_ID && (
+        <Suspense fallback={null}>
+          <SharePreview id={SHARE_ID} />
+        </Suspense>
+      )}
       <SmallScreenNotice />
       <TopBar />
       <div className="min-h-0 flex-1 overflow-y-auto">
         <ErrorBoundary resetKey={`${view}:${phase}:${scenarioId}:${labId}`} onHome={() => useGame.getState().goHome()}>
           {view === 'home' && <Home />}
-          {view === 'sandbox' && <Workbench />}
-          {view === 'oncall' && <OnCallView />}
+          {view === 'sandbox' && (
+            <Suspense fallback={<Loading what="the canvas" />}>
+              <Workbench />
+            </Suspense>
+          )}
+          {view === 'oncall' && (
+            <Suspense fallback={<Loading what="the on-call shift" />}>
+              <OnCallView />
+            </Suspense>
+          )}
           {view === 'lab' && (
-            <Suspense fallback={<p className="p-6 text-ink-400">Loading lab…</p>}>
+            <Suspense fallback={<Loading what="the lab" />}>
               <LabView />
             </Suspense>
           )}
@@ -149,8 +204,16 @@ export function App() {
               {phase === 'brief' && <BriefPhase />}
               {phase === 'clarify' && <ClarifyPhase />}
               {phase === 'estimate' && <EstimatePhase />}
-              {phase === 'design' && <Workbench />}
-              {phase === 'review' && <ReviewPhase />}
+              {phase === 'design' && (
+                <Suspense fallback={<Loading what="the canvas" />}>
+                  <Workbench />
+                </Suspense>
+              )}
+              {phase === 'review' && (
+                <Suspense fallback={<Loading what="the review" />}>
+                  <ReviewPhase />
+                </Suspense>
+              )}
             </>
           )}
         </ErrorBoundary>

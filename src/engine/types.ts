@@ -37,6 +37,11 @@ export interface RequestType {
   fineHotKeyShare?: number;
   /** CPU cost multiplier for workers processing this type (e.g. thumbnails, transcoding). */
   processingCost?: number;
+  /**
+   * The request leaves background work that only a worker does (thumbnails, transcoding). With no
+   * worker processing this type, the work never happens and the async delay is reported as 3600 s.
+   */
+  needsWorker?: boolean;
   /** Attack traffic: counted separately, blocked by rate limiting. Its `share` is relative to legit traffic. */
   malicious?: boolean;
   /** Belongs to a single large tenant (noisy neighbor). */
@@ -97,6 +102,8 @@ export interface PlatformConfig {
   alerting: boolean;
   /** Provider whose names and indicative prices are shown. */
   cloud?: Cloud;
+  /** How always-on compute is bought: a 1-year commitment (default) or on-demand list price. */
+  pricingModel?: 'committed' | 'onDemand';
 }
 
 export interface Design {
@@ -168,6 +175,8 @@ export interface Modifiers {
   leak: number;
   /** Pods are being OOMKilled and restarted (Kubernetes memory limits). */
   oomKills: boolean;
+  /** Share of this node's instances that are dead (a load balancer without health checks keeps sending them traffic). */
+  deadShare: number;
 }
 
 export const neutralMods = (): Modifiers => ({
@@ -184,6 +193,7 @@ export const neutralMods = (): Modifiers => ({
   badDeploy: false,
   leak: 0,
   oomKills: false,
+  deadShare: 0,
 });
 
 export interface Neighbor {
@@ -275,6 +285,11 @@ export interface SimScenarioContext {
   clientRttMs: number;
   workingSetGB: number;
   storageGB: number;
+  /**
+   * Data held by the system-of-record database, when most of `storageGB` is files in object storage
+   * (photos, video, archived history). Unset = the database holds all of `storageGB`.
+   */
+  dbStorageGB?: number;
   concurrentConnections: number;
   /** Average rps used for usage-based cost. */
   avgRps: number;
@@ -310,6 +325,8 @@ export interface ComponentDefinition {
   tradeoffs: { pros: string[]; cons: string[] };
   /** Beginner briefing shown when a lesson introduces this component. */
   learn?: { why: string; scaling: string; realWorld: string; pairsWith: string };
+  /** How the cost lines map to a real product and its list price (shown with the reference solution). */
+  pricing?: string;
   failureModes: string[];
   /** Whether this node is redundant (no single point of failure) for SPOF detection. */
   redundant: (cfg: Config) => boolean;
@@ -318,13 +335,18 @@ export interface ComponentDefinition {
 }
 
 export interface UsageContext {
-  /** Average rps per type arriving at this node. */
+  /** Average rps per type arriving at this node, retries included. */
   avgFlow: Flow;
+  /** Average rps per type this node actually served (excludes rejected and throttled requests). */
+  servedFlow: Flow;
   /** Average inflow split by the role of the sending node (for egress pricing). */
   fromRoles: Partial<Record<Role, Flow>>;
   types: Record<string, RequestType>;
   scenario: SimScenarioContext;
+  /** Instances to bill: configured count, or for autoscaled nodes the average count scaled to average traffic. */
   instances: number;
+  /** How always-on compute is bought (see `PlatformConfig.pricingModel`). */
+  pricingModel: 'committed' | 'onDemand';
 }
 
 // ---------- Outputs ----------

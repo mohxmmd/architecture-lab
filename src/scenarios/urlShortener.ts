@@ -17,7 +17,7 @@ export const urlShortener: Scenario = {
       { id: 'reads', q: 'How many redirects per day? What is the read/write ratio?', quality: 'critical', answer: '~1 billion redirects/day: about 100 reads for every write.' },
       { id: 'latency', q: 'What latency do users expect for a redirect?', quality: 'critical', answer: 'P99 under 200 ms end-to-end, including ~40ms of client network time.' },
       { id: 'availability', q: 'What availability do we need?', quality: 'critical', answer: '99.9%. Broken links in marketing campaigns are very visible.' },
-      { id: 'budget', q: 'Is there a budget?', quality: 'useful', answer: '$6,000/month for infrastructure.' },
+      { id: 'budget', q: 'Is there a budget?', quality: 'useful', answer: '$8,500/month for infrastructure, including storage.' },
       { id: 'spikes', q: 'Is traffic steady or spiky?', quality: 'useful', answer: 'Peaks are ~3.5× average. A single link can go viral and take a big share of traffic.' },
       { id: 'retention', q: 'How long are links kept?', quality: 'useful', answer: '5 years by default.' },
       { id: 'analytics', q: 'Do we need click analytics?', quality: 'useful', answer: 'Eventually (async), not in this version.' },
@@ -71,7 +71,7 @@ export const urlShortener: Scenario = {
   avgRps: 11_600,
   context: { clientRttMs: 40, workingSetGB: 30, storageGB: 9000, concurrentConnections: 0 },
   timeline: STANDARD_TIMELINE,
-  requirements: { availability: 0.999, p99Ms: 200, budget: 6000 },
+  requirements: { availability: 0.999, p99Ms: 200, budget: 8500 },
   starter,
   incident: {
     atSec: 70,

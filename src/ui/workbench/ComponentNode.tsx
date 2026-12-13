@@ -7,6 +7,7 @@ import { DEFAULT_REGION, regionOf } from '../../engine/regions';
 import { useDesign } from '../../state/designStore';
 import { useSim } from '../../state/simStore';
 import { cx, fmtMs, fmtNum, fmtRps, HEALTH_COLOR, ICONS, UtilBar } from '../common';
+import { useCoach } from './NextStep';
 
 export type ComponentNodeData = { nodeId: string };
 
@@ -17,6 +18,7 @@ function ComponentNodeImpl({ data, selected }: NodeProps & { data: ComponentNode
   const isBottleneck = useSim((s) => s.bottleneck?.nodeId === data.nodeId);
   const cloud = useDesign((s) => s.design.platform.cloud);
   const multiRegion = useDesign((s) => s.design.nodes.some((n) => n.region && n.region !== DEFAULT_REGION));
+  const coach = useCoach();
   if (!node) return null;
   const def = getComponent(node.kind);
   const Icon = ICONS[def.icon] ?? ICONS.Server;
@@ -25,6 +27,7 @@ function ComponentNodeImpl({ data, selected }: NodeProps & { data: ComponentNode
   const health = m && visible ? m.health : undefined;
   const lag = m?.extra.lag;
   const hit = m?.extra.hitRatio;
+  const troubled = !!health && health !== 'healthy' && health !== 'recovering' && !isClient && (m?.inRps ?? 0) + (health === 'down' ? 1 : 0) > 0;
   return (
     <div
       className={cx(
@@ -33,8 +36,16 @@ function ComponentNodeImpl({ data, selected }: NodeProps & { data: ComponentNode
         isBottleneck && visible && 'pulse-bad border-red-400',
       )}
     >
-      {!isClient && <Handle type="target" position={Position.Left} />}
-      {def.connectsTo.length > 0 && <Handle type="source" position={Position.Right} />}
+      {!isClient && (
+        <Handle type="target" position={Position.Left} className={cx(coach.handleTargets.has(node.id) && '!border-sky-200 !bg-sky-400')}>
+          {coach.handleTargets.has(node.id) && <Beacon />}
+        </Handle>
+      )}
+      {def.connectsTo.length > 0 && (
+        <Handle type="source" position={Position.Right} className={cx(coach.handleSources.has(node.id) && '!border-sky-200 !bg-sky-400')} title={coach.handleSources.has(node.id) ? 'Drag from here to the next component' : undefined}>
+          {coach.handleSources.has(node.id) && <Beacon />}
+        </Handle>
+      )}
       <div className="flex items-center gap-2 px-2.5 pt-2">
         <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg" style={{ background: `${def.color}26`, color: def.color }}>
           <Icon size={16} />
@@ -70,7 +81,24 @@ function ComponentNodeImpl({ data, selected }: NodeProps & { data: ComponentNode
               {lag !== undefined && lag > 0 ? <span className="text-amber-300">lag {fmtNum(lag)}</span> : hit !== undefined && m.inRps > 0 ? <span>hit {Math.round(hit * 100)}%</span> : null}
               <span>{fmtMs(m.latencyMs)}</span>
             </div>
-            {m.errorRate > 0.01 && <div className="mt-1 font-mono text-[10.5px] text-red-300">{(m.errorRate * 100).toFixed(1)}% errors</div>}
+            {(m.errorRate > 0.01 || troubled) && (
+              <div className="mt-1 flex items-center justify-between gap-2">
+                <span className="font-mono text-[10.5px] text-red-300">{m.errorRate > 0.01 ? `${(m.errorRate * 100).toFixed(1)}% errors` : ''}</span>
+                {troubled && (
+                  <button
+                    className="nodrag rounded-full border px-1.5 py-px text-[10px] font-medium hover:bg-ink-700"
+                    style={{ color: HEALTH_COLOR[health!], borderColor: `${HEALTH_COLOR[health!]}66` }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      useDesign.getState().select({ type: 'node', id: node.id });
+                    }}
+                    title="Why is this component struggling? Opens the explanation on the right."
+                  >
+                    Why?
+                  </button>
+                )}
+              </div>
+            )}
           </>
         ) : (
           <div className="font-mono text-[10.5px] text-ink-500">{visible ? 'not running' : 'no metrics deployed'}</div>
@@ -85,3 +113,8 @@ function ComponentNodeImpl({ data, selected }: NodeProps & { data: ComponentNode
 }
 
 export const ComponentNode = memo(ComponentNodeImpl);
+
+/** A pulsing ring around a handle the guided lesson wants you to drag (static with reduced motion). */
+function Beacon() {
+  return <span className="pointer-events-none absolute -inset-1.5 rounded-full border-2 border-sky-400 motion-safe:animate-ping" aria-hidden />;
+}

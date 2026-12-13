@@ -73,6 +73,8 @@ export const waf: ComponentDefinition = {
     if (bool(cfg, 'botControl')) lines.push({ label: 'Bot control', usd: 10 + millions * 1 });
     return lines;
   },
+  pricing:
+    'AWS WAF: $5 per web ACL, $1 per rule per month and $0.60 per million requests inspected. Bot Control (common level) adds $10/month plus $1 per million requests.',
   tradeoffs: {
     pros: ['Stops attacks before they cost compute', 'Managed rule sets maintained by the provider', 'Per-IP rate limits at the edge'],
     cons: ['False positives block real users', 'Per-request pricing at high RPS', 'Sophisticated bots rotate IPs and mimic browsers', 'Not a substitute for auth, quotas and app-level limits'],
